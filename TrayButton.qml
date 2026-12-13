@@ -612,6 +612,10 @@ BarWidget {
       height: width
       radius: width / 2
       color: root.pocketAccentOnBar
+      // A ring in the bar's own colour, fully opaque: on a see-through bar the dot still stands
+      // out from the wallpaper behind it.
+      border.width: 1
+      border.color: Qt.rgba(Commons.Color.bar.background.r, Commons.Color.bar.background.g, Commons.Color.bar.background.b, 1)
     }
   }
 

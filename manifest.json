@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "lucievol.pocket-tray",
+  "name": "Pocket Tray",
+  "version": "1.2.0",
+  "author": "lucievol",
+  "description": "An icon grid for tray apps with editable headings and drag-to-arrange, plus favorites.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {"barWidget": "TrayButton.qml"},
+  "barWidget": {"displayName": "Pocket Tray", "description": "Favorites and full tray", "category": "Status", "allowMultiple": false, "defaultSection": "centerEnd"},
+  "omarchy": {"clonedFrom": "omarchy.tray"}
+}

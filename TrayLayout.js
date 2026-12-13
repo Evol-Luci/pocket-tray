@@ -462,3 +462,111 @@ function flatten(groups) {
   asList(groups).forEach(function(group) { asList(group.items).forEach(function(id) { out.push(id) }) })
   return out
 }
+
+// Steady widths ---------------------------------------------------------
+//
+// Hosted widgets that show live numbers (CPU %, temperatures, fan speeds)
+// change width on every refresh. Laying out by the live width moves every
+// neighbour each time, so Pocket Tray lays out by a steady width instead and
+// centres the widget inside it. Nothing here knows about any one widget: it
+// only sees the width a widget reports, so it works for any widget.
+//
+// The rules, per widget:
+//  - Widths are rounded up to `quantum`, so jitter inside a step never moves.
+//  - Modest growth (up to `growRatio` times the kept width) is kept at once:
+//    that is a readout getting longer (9% to 100%), and readouts flip back
+//    and forth faster than any hold could confirm.
+//  - Bigger growth shows at once (nothing overlaps) but is only kept once it
+//    has held for `holdMs`; a one-frame spike shifts once and comes back.
+//  - Shrinking within `shrinkRatio` of the kept width is ignored: that is a
+//    readout getting shorter. A drop below it that lasts `shrinkMs` is a
+//    change of mode (a player going idle), and the kept width follows it.
+//  - `cap` bounds what is kept (not what is shown); `floor` is a width the
+//    widget declared itself (its `steadyWidth`), never shrunk below.
+//
+// State: { kept, shown, growSince, growMin, lowSince, lowMax }, -1 = not
+// timing. Times are milliseconds from any clock.
+
+var STEADY_DEFAULTS = { quantum: 8, growRatio: 1.5, holdMs: 3000, shrinkRatio: 0.6, shrinkMs: 30000, cap: 0, floor: 0 }
+
+function steadyQuantize(width, quantum) {
+  if (!(quantum > 0)) return width
+  // The small epsilon keeps 16.0000001 from rounding up a whole step.
+  return Math.ceil(width / quantum - 1e-6) * quantum
+}
+
+function steadyOptions(opts) {
+  var o = {}
+  var src = asObject(opts)
+  for (var k in STEADY_DEFAULTS) {
+    var v = Number(src[k])
+    o[k] = isFinite(v) && v >= 0 ? v : STEADY_DEFAULTS[k]
+  }
+  return o
+}
+
+function steadyPending(state) {
+  return !!state && (state.growSince >= 0 || state.lowSince >= 0)
+}
+
+function steadyStep(prev, live, now, opts) {
+  var o = steadyOptions(opts)
+  var floor = steadyQuantize(o.floor, o.quantum)
+  var limit = function(w) { return o.cap > 0 ? Math.min(w, Math.max(o.cap, floor)) : w }
+  var w = Number(live)
+  // Hidden, zero-sized or nonsense: remember what we had, stop any timing.
+  if (!isFinite(w) || w <= 0) {
+    if (!prev) return null
+    return { kept: Math.max(prev.kept, floor), shown: Math.max(prev.kept, floor),
+      growSince: -1, growMin: 0, lowSince: -1, lowMax: 0 }
+  }
+  var q = steadyQuantize(w, o.quantum)
+  if (!prev) {
+    var first = Math.max(limit(q), floor)
+    return { kept: first, shown: Math.max(first, q), growSince: -1, growMin: 0, lowSince: -1, lowMax: 0 }
+  }
+  var kept = Math.max(prev.kept, floor)
+  var next = { kept: kept, shown: 0, growSince: -1, growMin: 0, lowSince: -1, lowMax: 0 }
+  if (q > kept && q <= kept * o.growRatio) {
+    next.kept = Math.max(kept, limit(q))
+  } else if (q > kept) {
+    next.growSince = prev.growSince >= 0 ? prev.growSince : now
+    next.growMin = prev.growSince >= 0 ? Math.min(prev.growMin, q) : q
+    if (now - next.growSince >= o.holdMs) {
+      next.kept = Math.max(kept, limit(next.growMin))
+      // Still wider than what was kept (it dipped during the hold): start a
+      // new hold from here, so a width it settles at is learned too.
+      var room = limit(q) > next.kept
+      next.growSince = room ? now : -1
+      next.growMin = room ? q : 0
+    }
+  } else if (q < kept * o.shrinkRatio) {
+    next.lowSince = prev.lowSince >= 0 ? prev.lowSince : now
+    next.lowMax = prev.lowSince >= 0 ? Math.max(prev.lowMax, q) : q
+    if (now - next.lowSince >= o.shrinkMs) {
+      next.kept = Math.max(next.lowMax, floor)
+      next.lowSince = -1
+      next.lowMax = 0
+    }
+  }
+  next.shown = Math.max(next.kept, q)
+  return next
+}
+
+function steadySame(a, b) {
+  if (!a || !b) return a === b
+  return a.kept === b.kept && a.shown === b.shown && a.growSince === b.growSince
+    && a.growMin === b.growMin && a.lowSince === b.lowSince && a.lowMax === b.lowMax
+}
+
+// Lays cells of the given widths end to end: where each starts, and the total.
+function stackOffsets(widths) {
+  var offsets = []
+  var total = 0
+  asList(widths).forEach(function(w) {
+    offsets.push(total)
+    var n = Number(w)
+    total += isFinite(n) && n > 0 ? n : 0
+  })
+  return { offsets: offsets, total: total }
+}

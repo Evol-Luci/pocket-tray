@@ -11,7 +11,8 @@ const L = new Function(source + `; return {
   layoutHasWidget, ownedByOmarchy, normalizeRawId, trayKeyFor, buildTrayEntries,
   listHasKey, isAyatanaIndicator, opensMenuOnClick, filterScore, moveGridCursor,
   inferCategory, effective, serialize, moveItem, renameGroup, addGroup, shiftGroup, removeGroup, flatten,
-  PLACE_TRAY, PLACE_FAVORITE, PLACE_BAR, placementOf, nextPlacement, placementPatch
+  PLACE_TRAY, PLACE_FAVORITE, PLACE_BAR, placementOf, nextPlacement, placementPatch,
+  steadyQuantize, steadyStep, steadyPending, steadySame, stackOffsets
 }`)()
 
 // Real Quickshell SystemTray.Category enum values:
@@ -222,5 +223,89 @@ assert.deepStrictEqual(
 assert.deepStrictEqual(
   L.placementPatch("x", "x", L.PLACE_FAVORITE, { pinned: { 0: "y", length: 1 }, onTray: null }),
   { pinned: ["y", "x"], onTray: [] })
+
+// Steady widths: rounding, spike-proof growth, mode-change shrink, floor, cap.
+{
+  // growRatio 1 makes every growth wait for the hold, to test the hold itself.
+  const o = { quantum: 8, growRatio: 1, holdMs: 3000, shrinkRatio: 0.6, shrinkMs: 30000 }
+  const live = { quantum: 8, holdMs: 3000, shrinkRatio: 0.6, shrinkMs: 30000 }
+  assert.strictEqual(L.steadyQuantize(16.0000001, 8), 16)
+  assert.strictEqual(L.steadyQuantize(17, 8), 24)
+  // First sight is kept at once.
+  let s = L.steadyStep(null, 41, 0, o)
+  assert.deepStrictEqual([s.kept, s.shown], [48, 48])
+  // A shorter readout keeps the width; jitter in the step changes nothing.
+  s = L.steadyStep(s, 35, 100, o)
+  assert.deepStrictEqual([s.kept, s.shown, L.steadyPending(s)], [48, 48, false])
+  // A readout getting a little longer is kept at once (they flip faster than any hold).
+  {
+    let r = L.steadyStep(null, 100, 0, live)
+    r = L.steadyStep(r, 118, 10, live)
+    assert.deepStrictEqual([r.kept, r.shown, L.steadyPending(r)], [120, 120, false])
+    r = L.steadyStep(r, 101, 20, live)
+    assert.deepStrictEqual([r.kept, r.shown], [120, 120])
+    // Far more than the ratio still waits for the hold.
+    r = L.steadyStep(r, 300, 30, live)
+    assert.deepStrictEqual([r.kept, r.shown, L.steadyPending(r)], [120, 304, true])
+    r = L.steadyStep(r, 101, 40, live)
+    assert.deepStrictEqual([r.kept, r.shown, L.steadyPending(r)], [120, 120, false])
+  }
+  // A one-frame spike shows (no overlap) but is not kept.
+  s = L.steadyStep(s, 90, 200, o)
+  assert.deepStrictEqual([s.kept, s.shown, L.steadyPending(s)], [48, 96, true])
+  s = L.steadyStep(s, 44, 300, o)
+  assert.deepStrictEqual([s.kept, s.shown, L.steadyPending(s)], [48, 48, false])
+  // Growth that holds is kept, at the smallest width seen while holding.
+  s = L.steadyStep(s, 60, 1000, o)
+  s = L.steadyStep(s, 55, 2000, o)
+  assert.strictEqual(s.kept, 48)
+  s = L.steadyStep(s, 60, 4000, o)
+  assert.deepStrictEqual([s.kept, s.shown, L.steadyPending(s)], [56, 64, true])
+  s = L.steadyStep(s, 60, 7000, o)
+  assert.deepStrictEqual([s.kept, s.shown, L.steadyPending(s)], [64, 64, false])
+  // A dip during the hold is kept first, then the width it settles at.
+  {
+    let d = L.steadyStep(null, 48, 0, o)
+    d = L.steadyStep(d, 64, 0, o)
+    d = L.steadyStep(d, 56, 1000, o)
+    d = L.steadyStep(d, 64, 3000, o)
+    assert.deepStrictEqual([d.kept, L.steadyPending(d)], [56, true])
+    d = L.steadyStep(d, 64, 6000, o)
+    assert.deepStrictEqual([d.kept, L.steadyPending(d)], [64, false])
+  }
+  // A drop within the ratio is a readout, not a mode change.
+  s = L.steadyStep(s, 40, 8000, o)
+  assert.deepStrictEqual([s.kept, s.shown, L.steadyPending(s)], [64, 64, false])
+  // A big drop shrinks only once it lasts, to the widest width seen meanwhile.
+  s = L.steadyStep(s, 20, 10000, o)
+  assert.deepStrictEqual([s.kept, L.steadyPending(s)], [64, true])
+  s = L.steadyStep(s, 30, 20000, o)
+  s = L.steadyStep(s, 22, 40000, o)
+  assert.deepStrictEqual([s.kept, s.shown, L.steadyPending(s)], [32, 32, false])
+  // Coming back up before the shrink lands cancels it.
+  let t = L.steadyStep({ kept: 96, shown: 96, growSince: -1, growMin: 0, lowSince: -1, lowMax: 0 }, 20, 0, o)
+  t = L.steadyStep(t, 90, 1000, o)
+  t = L.steadyStep(t, 20, 2000, o)
+  t = L.steadyStep(t, 20, 31000, o)
+  assert.strictEqual(t.kept, 96)
+  // Hidden keeps the width and stops timing; unseen and hidden stays unseen.
+  assert.strictEqual(L.steadyStep(null, 0, 0, o), null)
+  const hid = L.steadyStep(t, 0, 99999, o)
+  assert.deepStrictEqual([hid.kept, L.steadyPending(hid)], [96, false])
+  assert.strictEqual(L.steadyStep(t, NaN, 0, o).kept, 96)
+  // A declared width is a floor, never shrunk below; a cap bounds what is kept.
+  const f = L.steadyStep(null, 20, 0, Object.assign({ floor: 60 }, o))
+  assert.deepStrictEqual([f.kept, f.shown], [64, 64])
+  let c = L.steadyStep(null, 500, 0, Object.assign({ cap: 200 }, o))
+  assert.deepStrictEqual([c.kept, c.shown], [200, 504])
+  c = L.steadyStep(c, 50, 1, Object.assign({ cap: 200 }, o))
+  assert.deepStrictEqual([c.kept, c.shown], [200, 200])
+  // No quantum means exact widths.
+  assert.strictEqual(L.steadyStep(null, 41.5, 0, { quantum: 0 }).kept, 41.5)
+  assert.ok(L.steadySame(s, Object.assign({}, s)))
+  assert.ok(!L.steadySame(s, t))
+}
+assert.deepStrictEqual(L.stackOffsets([48, 0, 32, NaN, 16]), { offsets: [0, 48, 48, 80, 80], total: 96 })
+assert.deepStrictEqual(L.stackOffsets([]), { offsets: [], total: 0 })
 
 console.log("ok")

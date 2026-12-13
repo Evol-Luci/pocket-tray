@@ -230,7 +230,7 @@ BarWidget {
   readonly property bool showBarItems: !acceptingDrop && barEntries.length > 0
   readonly property real barItemsLength: showBarItems ? barEntries.length * barItemExtent : 0
   readonly property bool showBarWidgets: !acceptingDrop && shelf.barSlots.length > 0
-  readonly property real barWidgetsLength: showBarWidgets ? (vertical ? barWidgetCol.implicitHeight : barWidgetRow.implicitWidth) : 0
+  readonly property real barWidgetsLength: showBarWidgets ? (vertical ? barWidgetCol.implicitHeight : shelf.barLayout.total) : 0
   readonly property bool hasBarContent: showBarItems || showBarWidgets
   implicitWidth: acceptingDrop && !vertical ? barSize * 3
     : (vertical ? logoWidth : logoWidth + barItemsLength + barWidgetsLength)
@@ -705,10 +705,15 @@ BarWidget {
   // WidgetShelf.syncBarSlots); these only give them a place on the bar.
   // Always visible, so the shell never unloads a widget lent here; during a
   // drag toward the tray they fade out of the way instead.
-  Row {
+  // On a horizontal bar each widget gets a fixed cell of its steady width
+  // (WidgetShelf.barLayout) and sits centred in it, so a live readout that
+  // changes width never moves the widgets after it or the Pocket icon.
+  Item {
     id: barWidgetRow
     anchors.left: root.showBarItems ? barItems.right : trigger.right
     anchors.top: parent.top
+    implicitWidth: shelf.barLayout.total
+    width: implicitWidth
     height: root.height
     opacity: root.acceptingDrop ? 0 : 1
     enabled: !root.acceptingDrop
@@ -721,12 +726,23 @@ BarWidget {
     opacity: root.acceptingDrop ? 0 : 1
     enabled: !root.acceptingDrop
   }
-  // Center each lent widget across the bar.
+  // Center each lent widget across the bar, and in its cell along it.
   Repeater {
     model: shelf.barSlots
     Item {
       id: lentPlace
       required property var modelData
+      required property int index
+      Binding {
+        target: lentPlace.modelData
+        property: "x"
+        value: {
+          var start = shelf.barLayout.offsets[lentPlace.index] || 0
+          var room = shelf.steadyWidthOf(lentPlace.modelData)
+          return Math.round(start + Math.max(0, room - Math.max(0, lentPlace.modelData.widgetWidth)) / 2)
+        }
+        when: !root.vertical
+      }
       Binding {
         target: lentPlace.modelData
         property: "y"
@@ -759,6 +775,7 @@ BarWidget {
     onTrayIds: root.widgetOnTrayIds
     barHost: root.vertical ? barWidgetCol : barWidgetRow
     spareBarHost: root.vertical ? barWidgetRow : barWidgetCol
+    vertical: root.vertical
     placementFor: root.widgetPlacementFor
     favoriteAccent: root.pocketAccent
     barAccent: root.onBarAccent

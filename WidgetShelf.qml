@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "TrayLayout.js" as TrayLayout
 
 // Keep the shell's widget instances, input handlers and panel anchors intact.
 // The built-in bar loads its tray section as a GridLayout inside sectionHost;
@@ -34,6 +35,9 @@ Item {
   property Item barHost: null
   // The bar's other-orientation holder; slots left there move to barHost.
   property Item spareBarHost: null
+  // Learned widths are per orientation: on a vertical bar every widget
+  // reports the bar's thickness as its width.
+  property bool vertical: false
   readonly property bool pinnedOnFill: {
     var b = Commons.Color.popups.background
     return 0.2126 * b.r + 0.7152 * b.g + 0.0722 * b.b > 0.6
@@ -191,7 +195,7 @@ Item {
       readonly property var host: source ? source.host : null
       readonly property string moduleName: source ? String(source.moduleName || "") : ""
       readonly property string displayName: host && host.registryMetadata ? String(host.registryMetadata.displayName || moduleName) : moduleName
-      readonly property real widgetWidth: source ? Math.max(source.widgetWidth, Style.space(28)) : 0
+      readonly property real widgetWidth: source ? Math.max(shelf.steadyWidthOf(source), Style.space(28)) : 0
       readonly property real widgetHeight: source ? Math.max(source.widgetHeight, Style.space(24)) : 0
       implicitWidth: widgetWidth
       implicitHeight: widgetHeight
@@ -242,6 +246,92 @@ Item {
   onBarHostChanged: Qt.callLater(syncBarSlots)
   onGridChanged: Qt.callLater(syncBarSlots)
   onSlotsChanged: Qt.callLater(syncBarSlots)
+
+  // Steady widths (TrayLayout.steadyStep). Widgets with live readouts change
+  // width on every refresh; everything here and on the bar is laid out by a
+  // steady width per widget instead, with the widget centred inside it, so a
+  // changing number never moves its neighbours. Learned from what each real
+  // slot reports (never from stand-ins), for any widget, and kept for the
+  // session. A widget may declare its widest normal width as `steadyWidth`.
+  property var steady: ({})
+  readonly property real steadyQuantum: Style.space(8)
+  readonly property var steadyOpts: ({ quantum: steadyQuantum, growRatio: 1.5, holdMs: 3000, shrinkRatio: 0.6,
+    shrinkMs: 30000, cap: Style.space(240) })
+  readonly property var learnSlots: slots.filter(item => !item.isStandIn).concat(barSlots)
+  // The width to lay a widget out by: never less than it is right now, so it
+  // never overlaps a neighbour even before it has been learned.
+  function steadyWidthOf(slot) {
+    if (!slot) return 0
+    var live = slot.widgetWidth > 0 ? slot.widgetWidth : 0
+    if (live <= 0) return 0
+    var st = steady[steadyKey(slot)]
+    return st ? Math.max(st.shown, live) : live
+  }
+  // Each bar entry has its own key, so two instances of one widget learn apart.
+  function steadyKey(slot) {
+    return slot ? String(slot.widgetKey || slot.moduleName || "") : ""
+  }
+  // A slot's whole cell in the grid, and how far in from its edge the widget sits.
+  function reservedOf(slot) {
+    return slot.isStandIn ? slot.width : Math.max(slot.width, steadyWidthOf(slot))
+  }
+  function leadOf(slot) {
+    return Math.floor(Math.max(0, reservedOf(slot) - slot.width) / 2)
+  }
+  function declaredWidth(slot) {
+    var item = slot && slot.host ? slot.host.activeItem : null
+    var w = item ? Number(item.steadyWidth) : 0
+    return isFinite(w) && w > 0 ? w : 0
+  }
+  function learn(slot, now) {
+    if (!slot || slot.isStandIn) return
+    var id = steadyKey(slot)
+    if (id === "") return
+    var opts = Object.assign({ floor: declaredWidth(slot) }, steadyOpts)
+    var next = TrayLayout.steadyStep(steady[id] || null, slot.widgetWidth, now === undefined ? Date.now() : now, opts)
+    if (TrayLayout.steadySame(next, steady[id] || null)) return
+    var map = Object.assign({}, steady)
+    if (next) map[id] = next
+    else delete map[id]
+    steady = map
+  }
+  function learnAll() {
+    var now = Date.now()
+    for (var i = 0; i < learnSlots.length; i++) learn(learnSlots[i], now)
+  }
+  function relearn() {
+    steady = ({})
+    Qt.callLater(learnAll)
+  }
+  // A new font or scale makes every learned width stale.
+  readonly property string steadyMetrics: [Style.font.resolvedFamily || Style.font.family, Style.font.caption, Style.bar.iconFont,
+    Style.space(100)].join("|")
+  onSteadyMetricsChanged: relearn()
+  onVerticalChanged: relearn()
+  // Growth and mode changes need time to pass with no width change to see.
+  Timer {
+    interval: 1000
+    repeat: true
+    running: shelf.learnSlots.some(s => TrayLayout.steadyPending(shelf.steady[shelf.steadyKey(s)]))
+    onTriggered: shelf.learnAll()
+  }
+  Repeater {
+    model: shelf.learnSlots
+    Item {
+      required property var modelData
+      Connections {
+        target: modelData
+        function onWidgetWidthChanged() { shelf.learn(modelData) }
+        function onVisibleChanged() { shelf.learn(modelData) }
+      }
+      Component.onCompleted: shelf.learn(modelData)
+    }
+  }
+  // Where each widget lent to the bar starts along it, and the room they take.
+  // A hidden, empty or leaving slot takes none.
+  readonly property var barLayout: TrayLayout.stackOffsets(barSlots.map(s =>
+    s.visible && s.widgetHeight > 0 && s.removalPending !== true ? steadyWidthOf(s) : 0))
+
   // A widget lent to the bar must not start the bar's own reorder drag: that
   // would treat it as a tray-section widget sitting in the wrong place.
   Repeater {
@@ -277,7 +367,9 @@ Item {
     }
     return out
   }
-  readonly property bool hasFavorites: slots.some(item => pins.includes(item.moduleName) && item.widgetHeight > 0)
+  // By placement, not the pins list: a widget in both lists is on the bar
+  // (on-tray wins), and its stand-in must not show in the favorites card.
+  readonly property bool hasFavorites: slots.some(item => placementFor(String(item.moduleName)) === "in-tray-favorite" && item.widgetHeight > 0)
 
   readonly property real gap: Style.space(8)
   readonly property real rowGap: Style.space(6)
@@ -291,7 +383,8 @@ Item {
     var widths = []
     for (var i = 0; i < slots.length; i++) {
       var item = slots[i]
-      if (item.visible && item.widgetHeight > 0 && item.widgetWidth > 0) widths.push(item.widgetWidth)
+      var w = item.isStandIn ? item.widgetWidth : steadyWidthOf(item)
+      if (item.visible && item.widgetHeight > 0 && w > 0) widths.push(w)
     }
     if (!widths.length) return Style.space(40) + padRight
     widths.sort((a, b) => a - b)
@@ -310,8 +403,15 @@ Item {
   property int editingGroup: -1
 
   function spanFor(slot) {
-    if (!slot || slot.widgetWidth <= 0) return 1
-    return Math.max(1, Math.min(columns, Math.ceil((slot.widgetWidth + padRight + gap) / (colWidth + gap))))
+    var w = !slot ? 0 : (slot.isStandIn ? slot.widgetWidth : steadyWidthOf(slot))
+    if (w <= 0) return 1
+    return Math.max(1, Math.min(columns, Math.ceil((w + padRight + gap) / (colWidth + gap))))
+  }
+
+  // Width of `span` columns starting at `col`, between whole-pixel boundaries.
+  function spanPixels(col, span) {
+    var pitch = colWidth + gap
+    return Math.floor((col + span) * pitch) - Math.floor(col * pitch) - gap
   }
 
   function headerHeightFor(groupIndex, group) {
@@ -527,9 +627,10 @@ Item {
       return
     }
     var after = p.x >= (bestSlot.x + bestSlot.width / 2)
+    var cellX = bestSlot.x - leadOf(bestSlot)
     dropGroup = targetGroup
     dropIndex = after ? bestIdx + 1 : bestIdx
-    dropBarX = after ? (bestSlot.x + bestSlot.width + Style.space(2)) : Math.max(0, bestSlot.x - Style.space(4))
+    dropBarX = after ? (cellX + reservedOf(bestSlot) + Style.space(2)) : Math.max(0, cellX - Style.space(4))
     dropBarY = bestSlot.y + Style.space(2)
     dropBarH = Math.max(Style.space(16), bestSlot.height - Style.space(4))
   }
@@ -582,7 +683,8 @@ Item {
       var s = slots[i]
       if (!s || !s.visible || s.width <= 0 || s.height <= 0) continue
       var lp = host.mapToItem(s, x, y)
-      if (lp.x >= 0 && lp.y >= 0 && lp.x <= s.width && lp.y <= s.height) return s
+      var lead = leadOf(s)
+      if (lp.x >= -lead && lp.y >= 0 && lp.x <= reservedOf(s) - lead && lp.y <= s.height) return s
     }
     return null
   }
@@ -831,7 +933,7 @@ Item {
       readonly property string widgetId: modelData.moduleName
       readonly property var metadata: modelData.host ? modelData.host.registryMetadata : null
       readonly property string displayName: metadata ? metadata.displayName : widgetId
-      readonly property bool pinned: shelf.pins.includes(widgetId)
+      readonly property bool pinned: placement === "in-tray-favorite"
       readonly property string placement: shelf.placementFor(widgetId)
       readonly property bool starred: placement !== "in-tray"
       readonly property color starAccent: placement === "on-tray" ? shelf.barAccent : shelf.pinnedAccent
@@ -840,6 +942,19 @@ Item {
       readonly property bool showStar: starred || hover.hovered || starArea.containsMouse
       readonly property bool available: !!metadata || !!(modelData.host && modelData.host.customType)
       readonly property var place: shelf.packed.placements[widgetId] || null
+      // Room the widget's steady width leaves around it, split either side so
+      // the widget sits centred and the cell (and its star) never moves.
+      readonly property real slack: Math.max(0, shelf.steadyWidthOf(modelData) - Math.max(0, modelData.widgetWidth))
+      readonly property real lead: Math.floor(slack / 2)
+      // Every cell fills exactly the columns it spans, so each grid column is
+      // colWidth wide whatever its widgets hold. Otherwise GridLayout sizes
+      // columns from content, and one readout growing into another column
+      // resizes every column, moving widgets in every group.
+      // Measured between whole-pixel column boundaries, so a row of cells
+      // never adds up to a pixel more than the viewport.
+      readonly property real spanWidth: place ? shelf.spanPixels(place.col, place.span) : 0
+      readonly property real trailing: Math.max(shelf.padRight + slack - lead,
+        spanWidth - lead - Math.max(0, modelData.widgetWidth))
       // Locate Bar.qml's modulePointer MouseArea so we can disable its bar-strip
       // drag handler while the widget is hosted inside this drawer.
       readonly property var barDragArea: {
@@ -850,9 +965,9 @@ Item {
         return null
       }
 
-      x: modelData.x
+      x: modelData.x - lead
       y: modelData.y - shelf.padTop
-      width: modelData.width + shelf.padRight
+      width: modelData.width + slack + shelf.padRight
       height: modelData.height + shelf.padTop
       visible: available && modelData.visible && modelData.height > 0
 
@@ -877,7 +992,7 @@ Item {
       Binding {
         target: cell.modelData
         property: "visible"
-        value: cell.available && (!shelf.favoritesOnly || cell.pinned)
+        value: cell.available && (!shelf.favoritesOnly || (cell.pinned && !!cell.place))
       }
       Binding {
         target: cell.modelData
@@ -905,8 +1020,13 @@ Item {
       }
       Binding {
         target: cell.modelData
+        property: "Layout.leftMargin"
+        value: cell.lead
+      }
+      Binding {
+        target: cell.modelData
         property: "Layout.rightMargin"
-        value: shelf.padRight
+        value: cell.trailing
       }
 
       HoverHandler { id: hover }
@@ -915,7 +1035,7 @@ Item {
       // Non-interactive paint only; clicks still go straight to the hosted widget.
       Rectangle {
         id: recolorFill
-        x: 0
+        x: cell.lead
         y: shelf.padTop
         width: cell.modelData.width
         height: cell.modelData.height
@@ -924,7 +1044,7 @@ Item {
         layer.enabled: shelf.displayed && shelf.needsRecolor
       }
       MultiEffect {
-        x: 0
+        x: cell.lead
         y: shelf.padTop
         width: cell.modelData.width
         height: cell.modelData.height

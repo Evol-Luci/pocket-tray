@@ -62,7 +62,26 @@ Widget groups use the same model, saved under `widgetLayout`.
 
 ## Hosting widgets
 
-Omarchy 4.6 lets a bar widget act as the host of a bar section. Pocket Tray hosts the `tray` section. Omarchy's own `Bar.qml` still creates every widget in that section as a normal, shell-managed module slot, inside a `GridLayout` that Pocket Tray provides. `WidgetShelf.qml` arranges that grid only through `GridLayout`'s row, column, span and margin properties. Widgets are never reparented or copied, so their services, popouts and hotkeys keep working.
+Omarchy 4.6 lets a bar widget act as the host of a bar section. Pocket Tray hosts the `tray` section. Omarchy's own `Bar.qml` still creates every widget in that section as a normal, shell-managed module slot, inside a `GridLayout` that Pocket Tray provides. `WidgetShelf.qml` arranges that grid only through `GridLayout`'s row, column, span and margin properties. Widgets are never copied, and the only time one changes parent is when its slot is lent to the bar (see Placements), so their services, popouts and hotkeys keep working.
+
+## Steady widths
+
+Widgets with live readouts (CPU %, temperatures, fan speeds) change width on every refresh. Laid out by their live width they would move every neighbour each time, so Pocket Tray lays every hosted widget out by a *steady width* and centres the widget inside it. Nothing here knows about any particular widget: it learns from the width each one reports, so a newly added widget is covered too.
+
+`TrayLayout.steadyStep` keeps one small state per bar entry (`widgetKey`, so two instances of a widget learn apart):
+
+- Widths are rounded up to `Style.space(8)`, so jitter inside a step never moves anything.
+- Growth up to 1.5× the kept width is kept at once: that is a readout getting longer (9 % to 100 %), and readouts flip back and forth faster than any hold could confirm.
+- Bigger growth shows at once, so nothing overlaps, but is kept only once it has held for 3 s. A one-frame spike shifts once and comes back.
+- A drop to within 60 % of the kept width is a readout getting shorter and is ignored. A drop below that lasting 30 s is a change of mode (a player going idle), and the kept width follows it.
+- What is kept is capped at `Style.space(240)`. A widget may declare its own widest normal width as `steadyWidth`, which is a floor.
+
+`WidgetShelf` learns from real slots only (never stand-ins), whenever a slot's `widgetWidth` or visibility changes, and once a second while a hold or a drop is being timed. The learned widths are kept for the session and cleared when the font, the scale or the bar's orientation changes.
+
+Where it is used:
+
+- **On the bar**, lent widgets sit in an `Item` rather than a `Row`. `WidgetShelf.barLayout` stacks one cell per widget at its steady width (zero for a hidden, empty or leaving slot) and `TrayButton` places each slot in its cell, centred. Pocket Tray's own width is the sum of the cells, so the Pocket icon and on-bar apps hold still. A vertical bar keeps its `Column`.
+- **In the full tray and favorites card**, the column count, spans and stand-in tiles use steady widths, and each slot's left and right margins centre it in its cell and fill exactly the columns it spans. Every grid column is then `colWidth` wide (measured between whole-pixel boundaries) whatever it holds, so a readout growing never resizes columns under other groups. The one exception is a widget wider than the whole tray, which overflows its row. Drag hit-testing and the drop marker use the widget's steady width, not its live width.
 
 Consequences for widget authors are written up in the [suite integration contract](../../pocket-suite/docs/tray-integration-contract.md). In short: always have a size above zero, keep the background transparent, avoid the top-right corner where the star sits, don't steal left-button drags, and expose `opened`, `open()` and `close()` if you have a popout.
 

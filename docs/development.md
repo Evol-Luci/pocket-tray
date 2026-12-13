@@ -18,7 +18,7 @@ Omarchy's validator rejects symlinks, so copy the files rather than linking the 
 node test/layout.test.js
 ```
 
-The tests cover `TrayLayout.js`: entry building and deduplication, ID normalization, category guessing, app placements, filtering, grid cursor movement and every layout edit.
+The tests cover `TrayLayout.js`: entry building and deduplication, ID normalization, category guessing, app placements, filtering, grid cursor movement, every layout edit, and the steady-width rules (rounding, spikes, holds, mode-change shrink, floors and caps).
 
 Keep new logic in `TrayLayout.js` where you can, so it stays testable outside Quickshell.
 
@@ -34,6 +34,7 @@ Check on a real bar as well:
 - An app's star cycles uncolored, blue, green. Green apps appear on the bar after the Pocket icon, in full-tray order, and click, right-click, middle-click and scroll there. Hovering them shows the bar tooltip, not the favorites card.
 - A widget's star cycles the same way. A green widget moves onto the bar and keeps working (Pocket HiFi and Pocket TV popouts open from it and stay anchored). Its stand-in tile keeps its place and green star in the full tray, and that star sends it back. `omarchy bar` layout is unchanged throughout.
 - Switch the bar between horizontal and vertical with items on the bar.
+- Put a widget with a live readout (System Stats) on the bar and leave the full tray open: across refreshes, the Pocket icon, the widgets after it, and the columns in every group of the full tray stay put. A brief spike may shift once and come back; growth that holds shifts once and then stays.
 - On a light and a dark theme, blue and green stars are both easy to tell apart.
 - Dragging apps and widgets between groups, renaming and removing groups.
 - A transparent bar over a bright and a dark wallpaper (widget re-inking).

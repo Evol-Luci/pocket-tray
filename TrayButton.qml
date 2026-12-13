@@ -5,6 +5,7 @@ import Quickshell.Services.SystemTray
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "AccentInk.js" as AccentInk
 import "TrayLayout.js" as Layout
 
 BarWidget {
@@ -42,6 +43,8 @@ BarWidget {
   readonly property real svgGlyphSlot: Style.bar && Style.bar.iconSlot > 0 ? Style.bar.iconSlot : trigger.implicitHeight
   // Pocket Tray's brand accent; used for the attention dot and favorite stars.
   readonly property color pocketAccent: "#5AC8FA"
+  // The accent as drawn: kept at 3.5:1 on the surface under it (light themes darken it).
+  readonly property color pocketAccentOnBar: AccentInk.ink(pocketAccent, Commons.Color.bar.background)
   // On-bar stars. Same Apple-system family as the suite's other accents.
   readonly property color onBarAccent: "#30D158"
   readonly property bool lightPopup: {
@@ -608,7 +611,7 @@ BarWidget {
       width: Style.space(5)
       height: width
       radius: width / 2
-      color: root.pocketAccent
+      color: root.pocketAccentOnBar
     }
   }
 
@@ -1439,7 +1442,7 @@ BarWidget {
                     active: manageRow.isPinned
                     activeColor: {
                       var c = manageRow.placement === Layout.PLACE_BAR ? root.onBarAccent : root.pocketAccent
-                      return root.lightPopup ? Qt.darker(c, 1.6) : c
+                      return AccentInk.ink(c, Commons.Color.popups.background)
                     }
                     tip: catalog.t(manageRow.placement === Layout.PLACE_BAR ? "placeOnBarNext"
                       : (manageRow.placement === Layout.PLACE_FAVORITE ? "placeFavoriteNext" : "star"))

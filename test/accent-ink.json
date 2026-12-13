@@ -1,0 +1,44 @@
+[
+  {
+    "accent": "#FF3B30",
+    "surface": "#EFF1F5",
+    "expectedMinContrast": 3.5,
+    "expected": "#FC0D00"
+  },
+  {
+    "accent": "#FF3B30",
+    "surface": "#16161A",
+    "expectedMinContrast": 3.5,
+    "expected": "#FF3B30"
+  },
+  {
+    "accent": "#FFD60A",
+    "surface": "#EFF1F5",
+    "expectedMinContrast": 3.5,
+    "expected": "#947B00"
+  },
+  {
+    "accent": "#5AC8FA",
+    "surface": "#EFF1F5",
+    "expectedMinContrast": 3.5,
+    "expected": "#0685BF"
+  },
+  {
+    "accent": "#FF3B30",
+    "surface": "#808080",
+    "expectedMinContrast": 3.5,
+    "expected": "#5E0500"
+  },
+  {
+    "accent": "#272738",
+    "surface": "#16161A",
+    "expectedMinContrast": 3.5,
+    "expected": "#6B6B98"
+  },
+  {
+    "accent": "#898989",
+    "surface": "#FFFFFF",
+    "expectedMinContrast": 3.5,
+    "expected": "#868686"
+  }
+]

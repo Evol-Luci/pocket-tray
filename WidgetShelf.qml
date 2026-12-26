@@ -70,7 +70,28 @@ Item {
   // barHost instead, so they draw on the bar beside the Pocket icon while
   // still belonging to the tray section: same widget instance, same
   // services, popouts and hotkeys. Cycling the star again hands them back.
-  readonly property var slots: grid ? Array.from(grid.children).filter(item => "widgetKey" in item) : []
+  // The suite's own apps are neither: their slots are lent to holders in the
+  // edge tabs (EdgeTabs.qml), or to barHost like any other widget on the bar.
+  // `slots` leaves them out, and with it everything laid out from it.
+  property var tabHolders: ({})
+  function isSuite(s) { return TrayLayout.isSuiteApp(String(s.moduleName || "")) }
+  readonly property var gridSlots: grid ? Array.from(grid.children).filter(item => "widgetKey" in item) : []
+  readonly property var slots: gridSlots.filter(item => !isSuite(item))
+  readonly property var tabSlots: {
+    var out = []
+    for (var id in tabHolders) out = out.concat(Array.from(tabHolders[id].children).filter(item => "widgetKey" in item))
+    return out
+  }
+  // Wherever they are now, and only while the shell can load them.
+  readonly property var suiteSlotById: {
+    var map = {}
+    var all = gridSlots.concat(barSlots, tabSlots, inLimbo.filter(item => !!item))
+    for (var i = 0; i < all.length; i++) {
+      var s = all[i]
+      if (isSuite(s) && s.host && s.host.registryMetadata && s.removalPending !== true) map[String(s.moduleName)] = s
+    }
+    return map
+  }
   readonly property var barSlots: barHost ? Array.from(barHost.children).filter(item => "widgetKey" in item) : []
   // While a widget is lent to the bar, a stand-in tile keeps its place in the
   // grid, so the full tray still shows it with its green star and it can be
@@ -101,12 +122,18 @@ Item {
     return id !== "" && avail && onTrayIds.includes(id)
   }
 
+  // Where a slot belongs: the bar, its edge tab, or the grid.
+  function targetFor(s) {
+    if (wantsBar(s)) return barHost
+    return isSuite(s) && tabHolders[String(s.moduleName)] ? tabHolders[String(s.moduleName)] : grid
+  }
+
   function syncBarSlots(land) {
     if (!grid || !barHost) return
     if (!limbo) limbo = limboComponent.createObject(null)
     var spare = spareBarHost ? Array.from(spareBarHost.children).filter(item => "widgetKey" in item) : []
     var waiting = inLimbo.filter(item => !!item && item.parent === limbo)
-    var all = slots.filter(item => !item.isStandIn).concat(barSlots, spare)
+    var all = gridSlots.filter(item => !item.isStandIn).concat(barSlots, spare, tabSlots)
     var stillWaiting = []
     var lent = {}
     var landed = []
@@ -115,22 +142,21 @@ Item {
     for (var w = 0; w < waiting.length; w++) {
       var ws = waiting[w]
       if (!land) { stillWaiting.push(ws); continue }
-      ws.parent = wantsBar(ws) ? barHost : grid
+      ws.parent = targetFor(ws)
       if (ws.parent === barHost) landed.push(ws)
     }
     // Start moves for slots on the wrong side.
     for (var i = 0; i < all.length; i++) {
       var s = all[i]
-      var toBar = wantsBar(s)
-      var target = toBar ? barHost : grid
-      if (s.parent !== target) {
+      if (s.parent !== targetFor(s)) {
         s.parent = limbo
         stillWaiting.push(s)
       }
     }
     var tracked = all.concat(waiting)
     for (var t = 0; t < tracked.length; t++) {
-      if (tracked[t] && wantsBar(tracked[t])) lent[String(tracked[t].moduleName)] = tracked[t]
+      // A suite app keeps its tab while it is on the bar, so it needs no stand-in.
+      if (tracked[t] && !isSuite(tracked[t]) && wantsBar(tracked[t])) lent[String(tracked[t].moduleName)] = tracked[t]
     }
     inLimbo = stillWaiting
     if (stillWaiting.length && (land || !limboTimer.running)) limboTimer.restart()
@@ -245,7 +271,8 @@ Item {
   onOnTrayIdsChanged: Qt.callLater(syncBarSlots)
   onBarHostChanged: Qt.callLater(syncBarSlots)
   onGridChanged: Qt.callLater(syncBarSlots)
-  onSlotsChanged: Qt.callLater(syncBarSlots)
+  onGridSlotsChanged: Qt.callLater(syncBarSlots)
+  onTabHoldersChanged: Qt.callLater(syncBarSlots)
 
   // Steady widths (TrayLayout.steadyStep). Widgets with live readouts change
   // width on every refresh; everything here and on the bar is laid out by a

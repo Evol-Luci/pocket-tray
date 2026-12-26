@@ -17,7 +17,7 @@ BarWidget {
   readonly property bool favoritesOpen: page === "favorites"
   readonly property bool trayMenuOpen: page === "menu"
   readonly property bool contextMenuOpen: page === "context"
-  readonly property bool pointerOverFavorites: triggerHover.hovered || card.cardHovered
+  readonly property bool pointerOverFavorites: triggerHover.hovered || card.cardHovered || edgeTabs.hovered
   readonly property color foreground: Commons.Color.popups.text
   readonly property color barForeground: bar ? bar.barForeground : Commons.Color.foreground
   readonly property string fontFamily: Style.font.family
@@ -111,7 +111,11 @@ BarWidget {
     if (trayMenuOpen && !visibleEntries.some(e => e.item === activeTrayItem)) close()
     if (appCursorIndex >= flatVisibleAppIds.length) appCursorIndex = flatVisibleAppIds.length - 1
   }
+  // The edge tabs show beside the favorites card and the full tray, and fade out
+  // with them; the menus have none.
+  property bool edgeTabsShown: false
   onPageChanged: {
+    if (page !== "") edgeTabsShown = page === "favorites" || page === "full"
     if (page === "favorites" || page === "full") {
       lastShelfPage = page
       unparkShelf()
@@ -150,10 +154,12 @@ BarWidget {
     if (shelfInDrawer) return
     shelfInDrawer = true
     shelf.parent = widgetFlick.contentItem
+    edgeTabs.parent = card.edgeLayer
   }
   function parkShelf() {
     if (!shelfInDrawer) return
     shelf.parent = parked
+    edgeTabs.parent = parked
     shelfInDrawer = false
   }
   function maybeParkShelf() {
@@ -323,6 +329,12 @@ BarWidget {
       pinned: widgetPins, onTray: widgetOnTrayIds
     })
     persistSettings({ widgetPins: patch.pinned, widgetOnTray: patch.onTray })
+  }
+
+  // A suite app has a tab instead of a star, so the Pocket icon's right-click
+  // menu puts it on the bar. Its star, if it had one, is left as it was.
+  function toggleSuiteOnBar(id) {
+    persistSettings({ widgetOnTray: Layout.toggledOnBar(widgetOnTrayIds, id) })
   }
 
   function toggleHidden(id) {
@@ -578,7 +590,7 @@ BarWidget {
           }
         } else {
           hoverOpenTimer.stop()
-          if (root.favoritesOpen && !card.cardHovered) hoverCloseTimer.restart()
+          if (root.favoritesOpen && !root.pointerOverFavorites) hoverCloseTimer.restart()
         }
       }
     }
@@ -786,6 +798,7 @@ BarWidget {
     surfaceBackground: Commons.Color.popups.background
     ghostLayer: dragLayer
     flickable: body
+    tabHolders: edgeTabs.holders
     onTogglePin: widgetId => root.cycleWidgetPlacement(widgetId)
     onMoved: (id, group, index) => root.saveWidgetLayout(Layout.moveItem(root.widgetLayoutGroups, id, group, index))
     onRenamed: (group, name) => root.saveWidgetLayout(Layout.renameGroup(root.widgetLayoutGroups, group, name))
@@ -797,6 +810,25 @@ BarWidget {
       var next = Layout.removeGroup(root.widgetLayoutGroups, group)
       if (next) root.saveWidgetLayout(next)
     }
+  }
+
+  // Never invisible, only see-through, as long as the shelf is in the drawer:
+  // it holds widgets the shell would otherwise unload.
+  EdgeTabs {
+    id: edgeTabs
+    parent: parked
+    opacity: root.edgeTabsShown ? 1 : 0
+    active: root.edgeTabsShown && root.opened
+    slotById: shelf.suiteSlotById
+    strings: catalog
+    foreground: root.foreground
+    borderSpec: card.borderSpec
+    cardX: card.cardOrigin.x
+    cardY: card.cardOrigin.y
+    cardWidth: card.contentWidth
+    screenWidth: card.screenW
+    screenHeight: card.screenH
+    onAboutToOpenApp: root.close()
   }
 
   component Caption: Text {
@@ -924,12 +956,15 @@ BarWidget {
       : (root.contextMenuOpen ? Style.space(292)
       : (root.drawer ? Style.space(336) : Style.space(264)))
     )
-    contentHeight: fittedContentHeight(
+    edgeRects: edgeTabs.hitRects
+    // Never shorter than the tabs beside it.
+    contentHeight: Math.max(root.drawer || root.favoritesOpen ? cappedContentHeight(edgeTabs.minimumCardHeight) : 0, fittedContentHeight(
       root.trayMenuOpen ? (menuHeader.implicitHeight + trayMenuColumn.implicitHeight)
       : (root.contextMenuOpen ? (contextMenuTop.implicitHeight + contextAppsColumn.implicitHeight)
       : Math.max(column.implicitHeight, !root.drawer ? Style.space(24) : 0)),
-      (root.trayMenuOpen || root.contextMenuOpen) ? Style.space(440) : Style.space(480)
-    )
+      root.trayMenuOpen ? Style.space(440)
+      : (root.contextMenuOpen ? Style.space(440) + edgeTabs.ids.length * Style.space(30) : Style.space(480))
+    ))
 
     PanelKeyCatcher {
       id: bodyKeyCatcher
@@ -937,17 +972,28 @@ BarWidget {
       enabled: !root.trayMenuOpen && !root.contextMenuOpen
       blocked: appGrid.editingAny || shelf.editingGroup >= 0 || filterField.activeFocus
       onCloseRequested: {
-        if (root.filterOpen || root.filterQuery !== "") root.closeFilter()
+        if (edgeTabs.keyActive) edgeTabs.leaveKeys()
+        else if (root.filterOpen || root.filterQuery !== "") root.closeFilter()
         else root.close()
       }
       onTabRequested: function(direction) { root.switchPanel(direction) }
-      onMoveRequested: function(dx, dy) { if (root.drawer) root.moveAppCursor(dx, dy) }
+      onMoveRequested: function(dx, dy) {
+        if (edgeTabs.keyActive) edgeTabs.moveKeys(dx, dy)
+        else if (root.drawer) root.moveAppCursor(dx, dy)
+      }
       onActivateRequested: function(modifiers) {
+        if (edgeTabs.keyActive) { edgeTabs.activateKeys(); return }
         if (!root.drawer || !root.focusedAppId) return
         appGrid.activateTile(root.focusedAppId, !!(modifiers & Qt.ShiftModifier))
       }
       onTextKey: function(t) {
         if (!root.drawer) return
+        if (t === "t" || t === "T") {
+          if (edgeTabs.keyActive) edgeTabs.leaveKeys()
+          else if (edgeTabs.enterKeys()) root.appKeyboardActive = false
+          return
+        }
+        edgeTabs.leaveKeys()
         if (t === "/") root.openFilter()
         else if ((t === "m" || t === "M") && root.focusedAppId) appGrid.activateTile(root.focusedAppId, true)
         else if ((t === "s" || t === "S") && root.focusedAppId) root.cycleAppPlacement(root.focusedAppId)
@@ -1061,7 +1107,7 @@ BarWidget {
           Caption {
             visible: !root.drawer && !root.hasFavorites
             width: parent.width
-            text: root.pinnedIds.length || root.widgetPins.length ? catalog.t("offlineFavorites") : catalog.t("emptyFavorites")
+            text: root.pinnedIds.length || Layout.withoutSuite(root.widgetPins).length ? catalog.t("offlineFavorites") : catalog.t("emptyFavorites")
             wrapMode: Text.WordWrap
           }
           Caption {
@@ -1323,6 +1369,15 @@ BarWidget {
             labelText: catalog.t("monochromeIcons")
             checked: root.monochromeIcons
             onToggled: root.persistSettings({ monochromeIcons: !root.monochromeIcons })
+          }
+          Repeater {
+            model: edgeTabs.ids
+            ToggleMenuRow {
+              required property string modelData
+              labelText: catalog.t("suiteOnBar").arg(Layout.suiteApp(modelData).name)
+              checked: root.widgetOnTrayIds.includes(modelData)
+              onToggled: root.toggleSuiteOnBar(modelData)
+            }
           }
 
           Item {

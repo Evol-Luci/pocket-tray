@@ -87,6 +87,16 @@ PanelWindow {
   property bool passive: false
   readonly property bool cardHovered: cardHover.hovered
 
+  // Room beside the card, in the card's own coordinates, that moves, fades and
+  // grows with it. `edgeRects` is what in it takes the pointer (at most four
+  // rects); while hovering, everything else stays click-through.
+  readonly property alias edgeLayer: edgeLayer
+  property var edgeRects: []
+  function edgeRect(index) {
+    var r = open && passive && index < edgeRects.length ? edgeRects[index] : null
+    return r ? Qt.rect(cardOrigin.x + r.x, cardOrigin.y + r.y, r.width, r.height) : Qt.rect(0, 0, 0, 0)
+  }
+
   function reacquireFocus() {
     if (yielding || passive || !open) return
     focusPrimed = false
@@ -197,6 +207,10 @@ PanelWindow {
     item: root.open && (root.yielding || root.passive) ? card : null
     width: root.open && !root.yielding && !root.passive ? root.screenW : 0
     height: root.open && !root.yielding && !root.passive ? root.screenH : 0
+    Region { readonly property rect r: root.edgeRect(0); x: r.x; y: r.y; width: r.width; height: r.height }
+    Region { readonly property rect r: root.edgeRect(1); x: r.x; y: r.y; width: r.width; height: r.height }
+    Region { readonly property rect r: root.edgeRect(2); x: r.x; y: r.y; width: r.width; height: r.height }
+    Region { readonly property rect r: root.edgeRect(3); x: r.x; y: r.y; width: r.width; height: r.height }
   }
 
   // Track every layout change between the bar's contentItem and the
@@ -536,6 +550,21 @@ PanelWindow {
   }
 
   // --- card ----------------------------------------------------------------
+
+  Item {
+    id: edgeLayer
+    x: card.x
+    y: card.y
+    width: card.width
+    height: card.height
+    opacity: card.opacity
+    transform: Scale {
+      origin.x: root.growOrigin.x
+      origin.y: root.growOrigin.y
+      xScale: 0.97 + 0.03 * card.shown
+      yScale: 0.97 + 0.03 * card.shown
+    }
+  }
 
   BorderSurface {
     id: card

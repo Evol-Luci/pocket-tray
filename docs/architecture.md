@@ -10,6 +10,8 @@ Pocket Tray is a single Omarchy bar widget written in QML, with its logic kept i
 | `TrayButton.qml` | The root widget. Owns the bar icon, the on-bar app icons beside it, the page state (`favorites`, `full`, `menu`, `context`), settings, hover timers, keyboard navigation and the popup card. |
 | `AppGrid.qml` | Grid of tray app icons under editable headings. Handles clicks, scroll forwarding, stars, attention dots and drag-and-drop between groups. |
 | `WidgetShelf.qml` | Lays out hosted bar widgets into groups with headings, stars and drag-and-drop. Re-inks widgets when contrast is too low. |
+| `EdgeTabs.qml` | The Pocket apps' tabs beside the card and the peek that slides out of one. |
+| `icons/` | Copies of the Pocket apps' pocket glyphs (plugins can't share files). |
 | `WidgetDrawer.qml` | The layer-shell popup window. Takes keyboard focus briefly when it opens so it works when summoned by a hotkey, then releases exclusive focus so clicks on other monitors still work. |
 | `TrayIcon.qml` | Draws one tray icon, with symbolic-icon recoloring and the optional monochrome-until-hover mode. |
 | `TrayLayout.js` | Pure logic: entry building, ID normalization, category guessing, app placements, layout editing, filtering and grid cursor movement. |
@@ -62,7 +64,18 @@ Widget groups use the same model, saved under `widgetLayout`.
 
 ## Hosting widgets
 
-Omarchy 4.6 lets a bar widget act as the host of a bar section. Pocket Tray hosts the `tray` section. Omarchy's own `Bar.qml` still creates every widget in that section as a normal, shell-managed module slot, inside a `GridLayout` that Pocket Tray provides. `WidgetShelf.qml` arranges that grid only through `GridLayout`'s row, column, span and margin properties. Widgets are never copied, and the only time one changes parent is when its slot is lent to the bar (see Placements), so their services, popouts and hotkeys keep working.
+Omarchy 4.6 lets a bar widget act as the host of a bar section. Pocket Tray hosts the `tray` section. Omarchy's own `Bar.qml` still creates every widget in that section as a normal, shell-managed module slot, inside a `GridLayout` that Pocket Tray provides. `WidgetShelf.qml` arranges that grid only through `GridLayout`'s row, column, span and margin properties. Widgets are never copied, and the only time one changes parent is when its slot is lent to the bar (see Placements), so their services, popouts and hotkeys keep working. The Pocket apps' slots are lent to their tabs the same way (next section).
+
+## Edge tabs
+
+`TrayLayout.SUITE_APPS` lists the widgets that get a tab instead of a place in the grid, in tab order. The pure parts (state, how far a tab sticks out, glyph, side, where the peek goes) are in `TrayLayout.js` too.
+
+- **Slots.** `WidgetShelf.slots` leaves the suite's slots out, so groups, favorites and cells never see them. `targetFor` sends each to its holder in `EdgeTabs`, or to the bar if its ID is in `widgetOnTray`. The saved `widgetLayout` and `widgetPins` keep their IDs untouched, so an older Pocket Tray finds them where they were.
+- **Never unloaded.** The holders are always visible, like the rest of the shelf, and `EdgeTabs` moves with the shelf between `parked` and the drawer (`WidgetDrawer.edgeLayer`). A holder is only see-through and disabled. Don't give it, or anything above it, `visible: false`.
+- **Clicks.** The tab draws the glyph itself and passes presses to the widget's own `WidgetButton.triggerPress`, and scrolls to `wheelMoved`. So a tab does what the widget does, wherever its slot is, and the plain tooltip never shows. The widget's own panel is anchored to its slot in the tab.
+- **Data.** Omarchy gives a plugin only its own service (`shell.serviceFor` returns null for another plugin's ID). `EdgeTabs` reads public properties of the hosted widget instead, and calls functions of its public `service`. From Pocket HiFi: `isRunning`, `isPlaying`, `hasTrack`, `trackTitle`, `trackArtist`, `artUrl`, `qualitySpec`, `qualityBadge`, `trackLength`, `trackPosition`. From Pocket TV: `hasPlayer`, `playing`, `hasMedia`, `title`, `channel`, `artUrl`, `duration`, `position`, `canSeek`. From Pocket Cam: `camState`, `lineText`, `line.error`. Renaming one of these in an app breaks its tab. A Cam state the tray doesn't know shows as unknown, never as on air.
+- **Input.** While hovering (`passive`), the drawer's input mask is the card plus `EdgeTabs.hitRects`: each tab and the open peek. Everything between stays click-through.
+- **Time.** The players are asked for their position once a second, only while a peek is open over something playing.
 
 ## Steady widths
 

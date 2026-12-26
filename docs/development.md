@@ -5,7 +5,7 @@ Pocket Tray has no build step. Edit the QML and JavaScript, copy the folder into
 ## Try a change
 
 ```bash
-rsync -a --delete --exclude docs --exclude test ./ ~/.config/omarchy/plugins/lucievol.pocket-tray/
+rsync -a --delete --exclude .git --exclude docs --exclude test ./ ~/.config/omarchy/plugins/lucievol.pocket-tray/
 omarchy plugin validate ~/.config/omarchy/plugins/lucievol.pocket-tray
 omarchy-shell shell reloadPlugins
 ```
@@ -15,10 +15,10 @@ Omarchy's validator rejects symlinks, so copy the files rather than linking the 
 ## Test
 
 ```bash
-node test/layout.test.js
+for t in test/*.test.js; do node "$t"; done
 ```
 
-The tests cover `TrayLayout.js`: entry building and deduplication, ID normalization, category guessing, app placements, filtering, grid cursor movement, every layout edit, and the steady-width rules (rounding, spikes, holds, mode-change shrink, floors and caps).
+The tests cover `TrayLayout.js`: entry building and deduplication, ID normalization, category guessing, app placements, filtering, grid cursor movement, every layout edit, and the steady-width rules (rounding, spikes, holds, mode-change shrink, floors and caps). `edge-tabs.test.js` covers the Pocket apps' tabs, and that saved layouts keep them. `accent-ink.test.js` covers the accent colors.
 
 Keep new logic in `TrayLayout.js` where you can, so it stays testable outside Quickshell.
 
@@ -35,6 +35,10 @@ Check on a real bar as well:
 - A widget's star cycles the same way. A green widget moves onto the bar and keeps working (Pocket HiFi and Pocket TV popouts open from it and stay anchored). Its stand-in tile keeps its place and green star in the full tray, and that star sends it back. `omarchy bar` layout is unchanged throughout.
 - Switch the bar between horizontal and vertical with items on the bar.
 - Put a widget with a live readout (System Stats) on the bar and leave the full tray open: across refreshes, the Pocket icon, the widgets after it, and the columns in every group of the full tray stay put. A brief spike may shift once and come back; growth that holds shifts once and then stays.
+- Pocket HiFi, TV and Cam are tabs, not grid widgets. Closed, open or paused, and live tabs differ in length; the stitch shows only while live; a hidden camera picture is never green.
+- A peek opens on hover, joined to its tab, and the favorites card stays open while the pointer is on it. Leaving closes both. Seek, previous, play and next work; clicking a tab does what the widget did.
+- Switch a Pocket app on the bar and back in the right-click menu: its panel opens from the bar, then from the tab again.
+- With the Pocket icon near the left edge of the screen, the tabs are on the card's right.
 - On a light and a dark theme, blue and green stars are both easy to tell apart.
 - Dragging apps and widgets between groups, renaming and removing groups.
 - A transparent bar over a bright and a dark wallpaper (widget re-inking).
@@ -50,11 +54,11 @@ Check on a real bar as well:
 
 ## Before a release
 
-- [ ] `node test/layout.test.js` passes
+- [ ] All of `test/*.test.js` pass
 - [ ] `omarchy plugin validate` passes on the installed copy
 - [ ] Real-bar checks above done
 - [ ] Version bumped in `manifest.json`
 
 ## Housekeeping
 
-As of December 2026 this folder is not a Git repository and has no `LICENSE`. Both are worth adding before publishing, to match Pocket HiFi and Pocket TV.
+As of December 2026 this repository has no `LICENSE`. It is worth adding before publishing, to match Pocket HiFi and Pocket TV.

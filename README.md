@@ -27,8 +27,9 @@ Pocket Tray is the hub of the [Pocket suite](../pocket-suite/README.md). **Pocke
 
   The star only moves an item. To take a widget out of Pocket Tray for good, drag it into another bar section instead.
 - **Your own groups.** Apps start in Apps, Communication, System and Hardware groups, guessed from their names. Rename a heading, leave it blank to get a plain divider line, add, reorder or remove groups, and drag apps between them.
-- **Widgets live here too.** Anything you put in the bar's `tray` section is drawn inside Pocket Tray as a real, working bar widget, in its own groups with the same stars and drag-to-arrange. Pocket HiFi and Pocket TV go here by default.
-- **Keyboard friendly.** In the full tray, arrow keys move between icons, `/` filters apps by name and `Escape` closes the filter or the tray.
+- **Widgets live here too.** Anything you put in the bar's `tray` section is drawn inside Pocket Tray as a real, working bar widget, in its own groups with the same stars and drag-to-arrange.
+- **Tabs for the Pocket apps.** Pocket HiFi, Pocket TV and Pocket Cam, when they are in the `tray` section, stick out of the card's side as three tabs instead. A short, dim tab is closed, a longer one is open or paused, and the longest one, in the app's color with a stitch on its edge, is live. Hover a tab for a peek: what's playing with a seek bar and buttons, or whether an app gets your camera.
+- **Keyboard friendly.** In the full tray, arrow keys move between icons, `/` filters apps by name, `t` goes to the Pocket app tabs and `Escape` closes the filter or the tray.
 - **Readable on any theme.** Symbolic and flat single-color icons are recolored to match the theme. Colored icons keep their colors, or stay gray until hovered if you turn on *Monochrome icons*. Hosted widgets are recolored if a transparent bar would make them hard to read on the popup.
 - **Per-app tweaks.** Hide apps you never use, or make a left click open an app's menu instead of the app.
 - **Less clutter.** Skips LocalSend's empty tray stub, and the Dropbox or Superwhisper tray icons when their Omarchy widgets are already in the bar.
@@ -39,7 +40,7 @@ Pocket Tray is the hub of the [Pocket suite](../pocket-suite/README.md). **Pocke
 |---|---|
 | Hover | Favorites card |
 | Left click | Full tray |
-| Right click | Menu: open full tray, new app group, new widget group, *Show tray apps*, *Monochrome icons*, and the *Tray apps* list for hiding apps, choosing left-click-opens-menu, or cycling an app's place with its star |
+| Right click | Menu: open full tray, new app group, new widget group, *Show tray apps*, *Monochrome icons*, a switch for each Pocket app to put it on the bar, and the *Tray apps* list for hiding apps, choosing left-click-opens-menu, or cycling an app's place with its star |
 
 | On an app icon | Result |
 |---|---|
@@ -49,6 +50,12 @@ Pocket Tray is the hub of the [Pocket suite](../pocket-suite/README.md). **Pocke
 | Scroll | Sent to the app |
 | Drag (full tray) | Move it within or between groups |
 | Star (full tray) | Cycle full tray only → favorites → on the bar → full tray only |
+
+| On a Pocket app's tab | Result |
+|---|---|
+| Hover | The peek |
+| Left, right or middle click, scroll | What the app's own widget does on the bar |
+| `t` (full tray) | Go to the tabs: up and down change tab, left and right move through the peek, `Enter` presses, `t` or `Escape` goes back |
 
 To put a widget inside Pocket Tray, move it to the `tray` section:
 

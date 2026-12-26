@@ -570,3 +570,138 @@ function stackOffsets(widths) {
   })
   return { offsets: offsets, total: total }
 }
+
+// Edge tabs --------------------------------------------------------------
+//
+// The Pocket suite's own apps don't sit among the other widgets: each is a tab
+// on the card's side, and hovering one slides out a peek. Everything here is
+// what that needs to know about them. Lengths are for Style.space(): the
+// design's 38 / 50 / 62 on a 440 wide tray, on this tray's 336.
+
+var SUITE_APPS = [
+  { id: "lucievol.pocket-hifi", kind: "hifi", name: "Pocket HiFi", accent: "#FFD60A" },
+  { id: "lucievol.pocket-tv", kind: "tv", name: "Pocket TV", accent: "#FF3B30" },
+  { id: "lucievol.pocket-cam", kind: "cam", name: "Pocket Cam", accent: "#30D158" }
+]
+var SUITE_INK = "#1C1C1E"
+var TAB_SHORT = 29
+var TAB_MEDIUM = 38
+var TAB_MAX = 47
+var TAB_HEIGHT = 40
+var TAB_GAP = 5
+var TAB_TOP = 12
+var PEEK_WIDTH = 237
+var MAX_ART_URL = 2048
+
+function suiteApp(id) {
+  for (var i = 0; i < SUITE_APPS.length; i++) if (SUITE_APPS[i].id === id) return SUITE_APPS[i]
+  return null
+}
+
+function isSuiteApp(id) {
+  return suiteApp(id) !== null
+}
+
+// The tabs to show for the widget IDs in the tray section, top to bottom.
+function suiteTabs(ids) {
+  var list = asList(ids)
+  return SUITE_APPS.map(function(app) { return app.id }).filter(function(id) { return list.indexOf(id) !== -1 })
+}
+
+function withoutSuite(ids) {
+  return asList(ids).filter(function(id) { return !isSuiteApp(id) })
+}
+
+// The on-bar list with one ID put in or taken out. Favorites stay as they are,
+// so an older Pocket Tray still finds its stars.
+function toggledOnBar(list, id) {
+  var current = asList(list).map(String)
+  return current.indexOf(id) !== -1 ? current.filter(function(v) { return v !== id }) : current.concat([id])
+}
+
+// closed, open, paused, live; for Cam also hidden (an app gets the card or the
+// hidden picture), inUse (it doesn't say what the app gets) and unknown.
+// `snap` is { running, playing, hasMedia } for a player, { camState } for Cam.
+function suiteState(kind, snap) {
+  var s = asObject(snap)
+  if (kind === "cam") {
+    var states = { onAir: "live", covered: "hidden", inUse: "inUse", idle: "open", stopped: "closed" }
+    return Object.prototype.hasOwnProperty.call(states, s.camState) ? states[s.camState] : "unknown"
+  }
+  if (!s.running) return "closed"
+  if (s.playing) return "live"
+  return s.hasMedia ? "paused" : "open"
+}
+
+function tabExtent(state) {
+  return state === "live" ? TAB_MAX : (state === "closed" ? TAB_SHORT : TAB_MEDIUM)
+}
+
+function tabGlyph(kind, state) {
+  if (kind === "cam") {
+    if (state === "hidden") return "pocket-cam-hidden.svg"
+    return state === "live" || state === "inUse" ? "pocket-cam-live.svg" : "pocket-cam-idle.svg"
+  }
+  return "pocket-" + kind + (state === "live" ? "-playing.svg" : "-idle.svg")
+}
+
+function tabY(index, top, height, gap) {
+  return top + index * (height + gap)
+}
+
+// The least height a card needs for its tabs to stay beside it.
+function tabsHeight(count, top, height, gap) {
+  return count > 0 ? top * 2 + count * height + (count - 1) * gap : 0
+}
+
+// `need` is the longest tab, the peek and the screen margin together.
+function edgeSide(cardX, cardW, screenW, need) {
+  var left = cardX
+  var right = screenW - cardX - cardW
+  if (left >= need) return "left"
+  if (right >= need) return "right"
+  return left >= right ? "left" : "right"
+}
+
+// Where the peek stands, in screen coordinates.
+function peekRect(g) {
+  var width = g.width
+  var x
+  if (g.side === "right") {
+    x = g.cardX + g.cardW + g.tabs
+    width = Math.max(1, Math.min(width, g.screenW - g.margin - x))
+  } else {
+    var end = g.cardX - g.tabs
+    width = Math.max(1, Math.min(width, end - g.margin))
+    x = end - width
+  }
+  var y = Math.max(g.margin, Math.min(g.cardY + g.tabY, g.screenH - g.margin - g.height))
+  return { x: x, y: y, width: width, height: g.height }
+}
+
+function hasPlayerControls(kind, state) {
+  return kind !== "cam" && (state === "live" || state === "paused")
+}
+
+function peekControls(kind, state) {
+  return hasPlayerControls(kind, state) ? ["previous", "playPause", "next"] : ["open"]
+}
+
+function peekIsLive(kind, duration, canSeek) {
+  return kind === "tv" && !canSeek && !(duration > 0)
+}
+
+function formatTime(seconds) {
+  var n = Number(seconds)
+  if (!isFinite(n) || n < 0) return "0:00"
+  var total = Math.floor(n)
+  var h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60
+  var two = function(v) { return (v < 10 ? "0" : "") + v }
+  return h > 0 ? h + ":" + two(m) + ":" + two(s) : m + ":" + two(s)
+}
+
+// Artwork addresses come from the player's metadata.
+function safeArtUrl(url) {
+  var s = String(url === undefined || url === null ? "" : url)
+  return s.length <= MAX_ART_URL && /^(https:\/\/|file:\/\/\/)/.test(s) ? s : ""
+}

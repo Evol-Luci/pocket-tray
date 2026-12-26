@@ -604,7 +604,11 @@ Item {
             // A drag begun on one track must not land in the next.
             readonly property string track: content.player ? [content.app.appId, content.app.title, content.app.duration].join("\n") : ""
             property string draggedTrack: ""
-            onDraggingChanged: if (dragging) draggedTrack = track
+            // `released` comes right after a drag ends, but not after a cancelled one.
+            onDraggingChanged: {
+              if (dragging) draggedTrack = track
+              else Qt.callLater(function() { if (!seekBar.dragging) seekBar.draggedTrack = "" })
+            }
             onReleased: value => { if (dragging || draggedTrack === "" || draggedTrack === track) content.app.seekTo(value); draggedTrack = "" }
           }
           Label {

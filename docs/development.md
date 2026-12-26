@@ -7,7 +7,15 @@ Pocket Tray has no build step. Edit the QML and JavaScript, copy the folder into
 ```bash
 rsync -a --delete --exclude .git --exclude docs --exclude test ./ ~/.config/omarchy/plugins/lucievol.pocket-tray/
 omarchy plugin validate ~/.config/omarchy/plugins/lucievol.pocket-tray
-omarchy-shell shell reloadPlugins
+omarchy restart shell
+```
+
+It has to be a restart. The shell notices the copied files and reloads its plugins by itself, and `omarchy-shell shell reloadPlugins` does the same, but both build them again from the QML and JavaScript already in memory: `reloadPlugins` in Omarchy's `shell.qml` only clears that cache if `Qt.clearComponentCache` exists, and it doesn't. Tested in December 2026.
+
+To be able to go back, first copy the installed folder somewhere outside `~/.config/omarchy/plugins`:
+
+```bash
+mkdir -p ~/.local/share/pocket-backups && cp -a ~/.config/omarchy/plugins/lucievol.pocket-tray ~/.local/share/pocket-backups/lucievol.pocket-tray.bak-$(date +%Y%m%d-%H%M%S)
 ```
 
 Omarchy's validator rejects symlinks, so copy the files rather than linking the folder. Leaving `docs/` and `test/` out keeps the installed plugin to the files it needs at runtime.

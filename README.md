@@ -68,10 +68,10 @@ omarchy bar put lucievol.pocket-hifi --section tray
 Pocket Tray is plain QML. From this folder, copy the runtime files into Omarchy's plugin directory, check them, and add the widget to the bar:
 
 ```bash
-rsync -a --delete --exclude docs --exclude test ./ ~/.config/omarchy/plugins/lucievol.pocket-tray/
+rsync -a --delete --exclude .git --exclude docs --exclude test ./ ~/.config/omarchy/plugins/lucievol.pocket-tray/
 omarchy plugin validate ~/.config/omarchy/plugins/lucievol.pocket-tray
 omarchy bar put lucievol.pocket-tray --section centerEnd
-omarchy-shell shell reloadPlugins
+omarchy restart shell
 ```
 
 You'll usually want to remove Omarchy's built-in tray from the bar so the icons don't appear twice.

@@ -8,7 +8,7 @@ Back up the installed folder first, then sync runtime files (excluding docs, tes
 
 ```bash
 mkdir -p ~/.local/share/pocket-backups && cp -a ~/.config/omarchy/plugins/lucievol.pocket-tray ~/.local/share/pocket-backups/lucievol.pocket-tray.bak-$(date +%Y%m%d-%H%M%S)
-rsync -a --delete --exclude .git --exclude docs --exclude test --exclude '*.md' --exclude preview.png ./ ~/.config/omarchy/plugins/lucievol.pocket-tray/
+rsync -a --delete --exclude .git --exclude docs --exclude test --exclude '*.md' --exclude preview.png --exclude preview.gif ./ ~/.config/omarchy/plugins/lucievol.pocket-tray/
 omarchy plugin validate ~/.config/omarchy/plugins/lucievol.pocket-tray
 omarchy restart shell
 ```

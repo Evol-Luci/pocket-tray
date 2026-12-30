@@ -1,6 +1,6 @@
 # Pocket Tray
 
-![Pocket Tray full tray with Pocket app edge tabs and hover peek](preview.png)
+![Pocket Tray full tray with recessed vertical app rail and sparse 2D widget grid](preview.png)
 
 A tidier system tray for the [Omarchy](https://omarchy.org) bar. Pocket Tray folds every tray app and any bar widget you choose into one icon, with a favorites card on hover and a full, arrangeable tray on click. The apps you reach for most can sit right on the bar beside it.
 
@@ -15,6 +15,10 @@ Pocket Tray is the hub of the [Pocket suite](https://github.com/Evol-Luci/pocket
 | Requirements | Omarchy 4.6+ shell (`sectionHost` support) |
 | License | [MIT](LICENSE) (see also [NOTICE.md](NOTICE.md)) |
 | Based on | Omarchy's built-in `omarchy.tray` |
+
+## In action
+
+![Pocket Tray walkthrough: hover favorites drag, full tray sparse grid expansion, and optional Pocket app edge-tab peek](preview.gif)
 
 ## What it does
 

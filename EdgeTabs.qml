@@ -47,6 +47,7 @@ Item {
   readonly property color borderColor: Border.color(borderSpec)
   readonly property var ids: TrayLayout.suiteTabs(Object.keys(slotById))
   readonly property real minimumCardHeight: TrayLayout.tabsHeight(ids.length, tabTop, tabHeight, tabGap)
+  readonly property real reservedSideWidth: ids.length > 0 ? (tabLongest + screenMargin) : 0
   readonly property string side: TrayLayout.edgeSide(cardX, cardWidth, screenWidth, tabLongest + peekWidth + screenMargin)
   readonly property bool onLeft: side === "left"
   function rowY(index) { return TrayLayout.tabY(index, tabTop, tabHeight, tabGap) }
@@ -203,28 +204,31 @@ Item {
       function seconds(value) { var n = Number(value); return isFinite(n) && n > 0 ? n : 0 }
 
       function can(name) {
-        if (name === "open") return !!widget
+        if (name === "open") return !!widget && ((!!service && typeof service.openApp === "function") || (!!widget.bar && typeof widget.bar.run === "function"))
         if (!service || isCam) return false
-        if (name === "playPause") return isHifi ? !!service.canPlayPause : !!widget.hasPlayer
-        if (name === "next") return !!service.canGoNext
+        if (name === "playPause") return typeof service.playPause === "function" && (isHifi ? !!service.canPlayPause : !!widget.hasPlayer)
+        if (name === "next") return typeof service.next === "function" && !!service.canGoNext
         // Pocket TV's own panel also goes back to the start of the video.
-        return !!service.canGoPrevious || (!isHifi && canSeek && position > 4)
+        return typeof service.previous === "function" && (!!service.canGoPrevious || (!isHifi && canSeek && position > 4))
       }
       function run(name) {
         if (!can(name)) return
         if (name === "open") {
-          if (service) service.openApp(widget.bar)
-          else if (widget.bar) widget.bar.run("pocket-" + kind + " open")
-        } else if (name === "playPause") service.playPause(widget.bar)
-        else if (name === "next") service.next(widget.bar)
-        else if (name === "previous") service.previous(widget.bar)
+          if (service && typeof service.openApp === "function") service.openApp(widget.bar)
+          else if (widget.bar && typeof widget.bar.run === "function") widget.bar.run("pocket-" + kind + " open")
+        } else if (name === "playPause" && service && typeof service.playPause === "function") service.playPause(widget.bar)
+        else if (name === "next" && service && typeof service.next === "function") service.next(widget.bar)
+        else if (name === "previous" && service && typeof service.previous === "function") service.previous(widget.bar)
       }
-      function seekTo(value) { if (canSeek && service) service.seek(value) }
+      function seekTo(value) { if (canSeek && service && typeof service.seek === "function") service.seek(value) }
       // The players only report where they are when asked.
       function tick() {
         if (!service) return
-        if (!isHifi) service.tickPosition()
-        else if (service.player) service.player.positionChanged()
+        if (!isHifi) {
+          if (typeof service.tickPosition === "function") service.tickPosition()
+        } else if (service.player && typeof service.player.positionChanged === "function") {
+          service.player.positionChanged()
+        }
       }
 
       // The widget's own button, wherever the widget is now.
@@ -345,7 +349,7 @@ Item {
           onClicked: function(mouse) { tab.press(mouse.button) }
           onWheel: function(wheel) {
             var b = tab.button()
-            if (b) b.wheelMoved(wheel.angleDelta.y)
+            if (b && typeof b.wheelMoved === "function") b.wheelMoved(wheel.angleDelta.y)
           }
         }
       }

@@ -18,6 +18,7 @@
   "filterToggle": "Filter apps (/)",
   "filterEmpty": "No matching apps.",
   "widgets": "Widgets",
+  "widgetsBadge": "WIDGETS",
   "choose": "Choose favorites",
   "emptyFavorites": "Nothing in your pocket yet. Star apps or widgets in the full tray to keep them here.",
   "offlineFavorites": "Your favorites aren’t in the tray right now. They’ll be back when they start.",

@@ -59,13 +59,20 @@ Item {
 
   signal togglePin(string widgetId)
   signal moved(string widgetId, int group, int index)
+  signal movedToCell(string widgetId, int group, int row, int col)
   signal renamed(int group, string name)
   signal shifted(int group, int delta)
   signal removed(int group)
 
   readonly property alias sectionHost: host
-  readonly property var grid: host.children.length && host.children[0].item instanceof GridLayout
-    ? host.children[0].item : null
+  readonly property var grid: {
+    for (var i = 0; i < host.children.length; i++) {
+      var c = host.children[i]
+      if (c instanceof GridLayout) return c
+      if (c && ("item" in c) && c.item instanceof GridLayout) return c.item
+    }
+    return null
+  }
   // Slots in the tray section's grid. On-tray widgets' slots are lent to
   // barHost instead, so they draw on the bar beside the Pocket icon while
   // still belonging to the tray section: same widget instance, same
@@ -74,32 +81,70 @@ Item {
   // edge tabs (EdgeTabs.qml), or to barHost like any other widget on the bar.
   // `slots` leaves them out, and with it everything laid out from it.
   property var tabHolders: ({})
-  function isSuite(s) { return TrayLayout.isSuiteApp(String(s.moduleName || "")) }
+  function isSuite(s) { return TrayLayout.isSuiteApp(String(s && s.moduleName || "")) }
+  function hasSuiteInterface(s) {
+    var app = TrayLayout.suiteApp(String(s && s.moduleName || ""))
+    if (!app) return false
+    var w = s.activeItem
+    if (!w) return true
+    if (app.kind === "cam") return "camState" in w
+    if (app.kind === "hifi") return "isRunning" in w
+    return "hasPlayer" in w
+  }
+  function isEdgeTabSlot(s) { return isSuite(s) && hasSuiteInterface(s) }
   readonly property var gridSlots: grid ? Array.from(grid.children).filter(item => "widgetKey" in item) : []
-  readonly property var slots: gridSlots.filter(item => !isSuite(item))
+  readonly property var barSlots: barHost ? Array.from(barHost.children).filter(item => "widgetKey" in item) : []
+  readonly property var spareBarSlots: spareBarHost ? Array.from(spareBarHost.children).filter(item => "widgetKey" in item) : []
   readonly property var tabSlots: {
     var out = []
     for (var id in tabHolders) out = out.concat(Array.from(tabHolders[id].children).filter(item => "widgetKey" in item))
     return out
   }
+  readonly property var widgetIdMap: {
+    var real = gridSlots.concat(barSlots, spareBarSlots, tabSlots, inLimbo)
+      .filter(item => !!item && !item.isStandIn && !isEdgeTabSlot(item))
+    return TrayLayout.assignWidgetIds(real)
+  }
+  function widgetIdOf(slot) {
+    if (!slot) return ""
+    var k = String(slot.widgetKey || "")
+    var entry = k !== "" ? widgetIdMap[k] : null
+    if (entry && entry.id) return entry.id
+    return String(slot.moduleName || k)
+  }
+  function widgetDupIndexOf(slot) {
+    if (!slot) return 0
+    var k = String(slot.widgetKey || "")
+    var entry = k !== "" ? widgetIdMap[k] : null
+    return entry && entry.dupIndex ? entry.dupIndex : 0
+  }
+  function slotStandInKey(slot) {
+    return slot ? String(slot.widgetKey || widgetIdOf(slot)) : ""
+  }
+  function labelForSlot(slot) {
+    if (!slot) return ""
+    var meta = slot.host ? slot.host.registryMetadata : null
+    var base = meta ? String(meta.displayName || slot.moduleName) : String(slot.moduleName || widgetIdOf(slot))
+    var dup = widgetDupIndexOf(slot)
+    return dup >= 2 ? (base + " (" + dup + ")") : base
+  }
+  readonly property var slots: gridSlots.filter(item => !isEdgeTabSlot(item))
   // Wherever they are now, and only while the shell can load them.
   readonly property var suiteSlotById: {
     var map = {}
     var all = gridSlots.concat(barSlots, tabSlots, inLimbo.filter(item => !!item))
     for (var i = 0; i < all.length; i++) {
       var s = all[i]
-      if (isSuite(s) && s.host && s.host.registryMetadata && s.removalPending !== true) map[String(s.moduleName)] = s
+      if (isEdgeTabSlot(s) && s.host && s.host.registryMetadata && s.removalPending !== true) map[String(s.moduleName)] = s
     }
     return map
   }
-  readonly property var barSlots: barHost ? Array.from(barHost.children).filter(item => "widgetKey" in item) : []
   // While a widget is lent to the bar, a stand-in tile keeps its place in the
   // grid, so the full tray still shows it with its green star and it can be
   // cycled back (or dragged to another group) like any other widget.
   property var standIns: ({})
-  readonly property var barSlotInfos: barSlots.filter(s => String(s.moduleName) !== "").map(s => {
-    var meta = s.host ? s.host.registryMetadata : null
-    return { id: String(s.moduleName), name: meta ? String(meta.displayName || s.moduleName) : String(s.moduleName) }
+  readonly property var barSlotInfos: barSlots.filter(s => widgetIdOf(s) !== "").map(s => {
+    return { id: widgetIdOf(s), name: labelForSlot(s) }
   })
 
   // A slot moving between the drawer's window and the bar's window first
@@ -117,7 +162,7 @@ Item {
   }
 
   function wantsBar(s) {
-    var id = String(s.moduleName || "")
+    var id = isEdgeTabSlot(s) ? String(s.moduleName || "") : widgetIdOf(s)
     var avail = !!s.host && (!!s.host.registryMetadata || !!s.host.customType)
     return id !== "" && avail && onTrayIds.includes(id)
   }
@@ -125,15 +170,14 @@ Item {
   // Where a slot belongs: the bar, its edge tab, or the grid.
   function targetFor(s) {
     if (wantsBar(s)) return barHost
-    return isSuite(s) && tabHolders[String(s.moduleName)] ? tabHolders[String(s.moduleName)] : grid
+    return isEdgeTabSlot(s) && tabHolders[String(s.moduleName)] ? tabHolders[String(s.moduleName)] : grid
   }
 
   function syncBarSlots(land) {
     if (!grid || !barHost) return
     if (!limbo) limbo = limboComponent.createObject(null)
-    var spare = spareBarHost ? Array.from(spareBarHost.children).filter(item => "widgetKey" in item) : []
     var waiting = inLimbo.filter(item => !!item && item.parent === limbo)
-    var all = gridSlots.filter(item => !item.isStandIn).concat(barSlots, spare, tabSlots)
+    var all = gridSlots.filter(item => !item.isStandIn).concat(barSlots, spareBarSlots, tabSlots)
     var stillWaiting = []
     var lent = {}
     var landed = []
@@ -156,7 +200,7 @@ Item {
     var tracked = all.concat(waiting)
     for (var t = 0; t < tracked.length; t++) {
       // A suite app keeps its tab while it is on the bar, so it needs no stand-in.
-      if (tracked[t] && !isSuite(tracked[t]) && wantsBar(tracked[t])) lent[String(tracked[t].moduleName)] = tracked[t]
+      if (tracked[t] && !isEdgeTabSlot(tracked[t]) && wantsBar(tracked[t])) lent[slotStandInKey(tracked[t])] = tracked[t]
     }
     inLimbo = stillWaiting
     if (stillWaiting.length && (land || !limboTimer.running)) limboTimer.restart()
@@ -185,7 +229,7 @@ Item {
   }
   function snapshot(slot) {
     if (!slot || slot.parent !== barHost || slot.width <= 0 || slot.height <= 0) return
-    var stand = standIns[String(slot.moduleName)]
+    var stand = standIns[slotStandInKey(slot)]
     if (!stand) return
     slot.grabToImage(function(result) {
       try { if (stand && stand.source === slot) stand.snapshot = result } catch (e) {}
@@ -204,9 +248,135 @@ Item {
       for (var i = 0; i < q.length; i++) shelf.snapshot(q[i])
     }
   }
+  Component.onCompleted: Qt.callLater(syncTrackHolders)
   Component.onDestruction: {
+    destroyTrackHolders()
     for (var key in standIns) if (standIns[key]) standIns[key].destroy()
     if (limbo) limbo.destroy()
+  }
+
+  // Phantom track-holders keep empty sparse columns/rows open at exact
+  // colWidth / rowContentHeight without reparenting any ModuleSlot. They
+  // deliberately have NO widgetKey property so gridSlots/slots ignore them.
+  property var colTrackHolders: []
+  property var rowTrackHolders: []
+  property var trackHoldersGrid: null
+
+  Component {
+    id: colTrackComponent
+    Item {
+      property int trackCol: 0
+      readonly property bool isTrackHolder: true
+      visible: true
+      opacity: 0
+      enabled: false
+      implicitWidth: shelf.colWidth
+      implicitHeight: 0
+      Layout.row: shelf.packed.totalGridRows
+      Layout.column: trackCol
+      Layout.preferredWidth: shelf.colWidth
+      Layout.preferredHeight: 0
+      Layout.maximumHeight: 0
+      Layout.topMargin: shelf.packed.totalGridRows > 0 ? -shelf.rowGap : 0
+    }
+  }
+  Component {
+    id: rowTrackComponent
+    Item {
+      property int trackRow: 0
+      property real rowTopMargin: 0
+      readonly property bool isTrackHolder: true
+      visible: true
+      opacity: 0
+      enabled: false
+      implicitWidth: 0
+      implicitHeight: shelf.rowContentHeight
+      Layout.row: trackRow
+      Layout.column: shelf.displayCols
+      Layout.preferredWidth: 0
+      Layout.maximumWidth: 0
+      Layout.preferredHeight: shelf.rowContentHeight
+      Layout.leftMargin: -shelf.gap
+      Layout.topMargin: rowTopMargin
+    }
+  }
+
+  function destroyTrackHolders() {
+    for (var ci = 0; ci < colTrackHolders.length; ci++) {
+      if (colTrackHolders[ci]) colTrackHolders[ci].destroy()
+    }
+    for (var ri = 0; ri < rowTrackHolders.length; ri++) {
+      if (rowTrackHolders[ri]) rowTrackHolders[ri].destroy()
+    }
+    colTrackHolders = []
+    rowTrackHolders = []
+    trackHoldersGrid = null
+  }
+
+  function syncTrackHolders() {
+    if (!grid) {
+      destroyTrackHolders()
+      return
+    }
+    if (trackHoldersGrid !== grid) {
+      destroyTrackHolders()
+      trackHoldersGrid = grid
+    }
+
+    var neededCols = Math.max(1, shelf.displayCols)
+    var nextCols = colTrackHolders.slice()
+    var colsChanged = false
+    while (nextCols.length > neededCols) {
+      var oldC = nextCols.pop()
+      if (oldC) oldC.destroy()
+      colsChanged = true
+    }
+    for (var c = 0; c < neededCols; c++) {
+      if (!nextCols[c]) {
+        var ch = colTrackComponent.createObject(grid, { trackCol: c })
+        if (ch) nextCols[c] = ch
+        colsChanged = true
+      } else if (nextCols[c].trackCol !== c) {
+        nextCols[c].trackCol = c
+      }
+    }
+    if (colsChanged) colTrackHolders = nextCols
+
+    var metaRows = shelf.packed.rowMeta || []
+    var nextRows = rowTrackHolders.slice()
+    var rowsChanged = false
+    while (nextRows.length > metaRows.length) {
+      var oldR = nextRows.pop()
+      if (oldR) oldR.destroy()
+      rowsChanged = true
+    }
+    for (var r = 0; r < metaRows.length; r++) {
+      var rm = metaRows[r]
+      if (!nextRows[r]) {
+        var rh = rowTrackComponent.createObject(grid, { trackRow: rm.row, rowTopMargin: rm.topMargin })
+        if (rh) nextRows[r] = rh
+        rowsChanged = true
+      } else {
+        if (nextRows[r].trackRow !== rm.row) nextRows[r].trackRow = rm.row
+        if (nextRows[r].rowTopMargin !== rm.topMargin) nextRows[r].rowTopMargin = rm.topMargin
+      }
+    }
+    if (rowsChanged) rowTrackHolders = nextRows
+  }
+
+  // Pin any foreign child added to grid (such as Omarchy's DragSpacer) below
+  // the phantom col-track row so it never occupies cell (0, 0) or expands rows.
+  readonly property var foreignGridChildren: grid
+    ? Array.from(grid.children).filter(c => !!c && !("widgetKey" in c) && !c.isTrackHolder)
+    : []
+  Repeater {
+    model: shelf.foreignGridChildren
+    Item {
+      id: foreignGuard
+      required property var modelData
+      Binding { target: foreignGuard.modelData; property: "Layout.row"; value: shelf.packed.totalGridRows + 1 }
+      Binding { target: foreignGuard.modelData; property: "Layout.column"; value: 0 }
+    }
   }
 
   Component {
@@ -220,7 +390,7 @@ Item {
       readonly property string widgetKey: source ? String(source.widgetKey || "") : ""
       readonly property var host: source ? source.host : null
       readonly property string moduleName: source ? String(source.moduleName || "") : ""
-      readonly property string displayName: host && host.registryMetadata ? String(host.registryMetadata.displayName || moduleName) : moduleName
+      readonly property string displayName: source ? shelf.labelForSlot(source) : ""
       readonly property real widgetWidth: source ? Math.max(shelf.steadyWidthOf(source), Style.space(28)) : 0
       readonly property real widgetHeight: source ? Math.max(source.widgetHeight, Style.space(24)) : 0
       implicitWidth: widgetWidth
@@ -270,9 +440,15 @@ Item {
   // Deferred so a star click never removes the cell that is handling it.
   onOnTrayIdsChanged: Qt.callLater(syncBarSlots)
   onBarHostChanged: Qt.callLater(syncBarSlots)
-  onGridChanged: Qt.callLater(syncBarSlots)
+  onGridChanged: {
+    destroyTrackHolders()
+    Qt.callLater(syncTrackHolders)
+    Qt.callLater(syncBarSlots)
+  }
+  onPackedChanged: Qt.callLater(syncTrackHolders)
   onGridSlotsChanged: Qt.callLater(syncBarSlots)
   onTabHoldersChanged: Qt.callLater(syncBarSlots)
+  onSuiteSlotByIdChanged: Qt.callLater(syncBarSlots)
 
   // Steady widths (TrayLayout.steadyStep). Widgets with live readouts change
   // width on every refresh; everything here and on the bar is laid out by a
@@ -376,7 +552,7 @@ Item {
   }
   readonly property var slotById: {
     var map = {}
-    for (var i = 0; i < slots.length; i++) map[String(slots[i].moduleName)] = slots[i]
+    for (var i = 0; i < slots.length; i++) map[widgetIdOf(slots[i])] = slots[i]
     return map
   }
   readonly property var widgetInfos: {
@@ -387,8 +563,8 @@ Item {
       var avail = !!meta || !!(s.host && s.host.customType)
       if (!avail || s.widgetHeight <= 0) continue
       out.push({
-        id: String(s.moduleName),
-        name: meta ? String(meta.displayName || s.moduleName) : String(s.moduleName),
+        id: widgetIdOf(s),
+        name: labelForSlot(s),
         cat: 0
       })
     }
@@ -396,7 +572,7 @@ Item {
   }
   // By placement, not the pins list: a widget in both lists is on the bar
   // (on-tray wins), and its stand-in must not show in the favorites card.
-  readonly property bool hasFavorites: slots.some(item => placementFor(String(item.moduleName)) === "in-tray-favorite" && item.widgetHeight > 0)
+  readonly property bool hasFavorites: slots.some(item => placementFor(widgetIdOf(item)) === "in-tray-favorite" && item.widgetHeight > 0)
 
   readonly property real gap: Style.space(8)
   readonly property real rowGap: Style.space(6)
@@ -411,15 +587,29 @@ Item {
     for (var i = 0; i < slots.length; i++) {
       var item = slots[i]
       var w = item.isStandIn ? item.widgetWidth : steadyWidthOf(item)
-      if (item.visible && item.widgetHeight > 0 && w > 0) widths.push(w)
+      var avail = !!item.host && (!!item.host.registryMetadata || !!item.host.customType)
+      if (avail && item.widgetHeight > 0 && w > 0) widths.push(w)
     }
     if (!widths.length) return Style.space(40) + padRight
     widths.sort((a, b) => a - b)
     var median = widths[Math.floor(widths.length / 2)]
     return Math.max(Style.space(28), median) + padRight
   }
-  readonly property int columns: Math.max(1, Math.floor((viewportWidth + gap) / (baseCellWidth + gap)))
-  readonly property real colWidth: columns > 0 ? Math.max(Style.space(28), (viewportWidth - (columns - 1) * gap) / columns) : viewportWidth
+  readonly property real colWidth: baseCellWidth
+  readonly property real rowHeight: {
+    var h = Style.space(32)
+    for (var i = 0; i < slots.length; i++) {
+      var s = slots[i]
+      var avail = !!s && !!s.host && (!!s.host.registryMetadata || !!s.host.customType)
+      if (avail && s.widgetHeight > 0 && s.widgetHeight + padTop > h) h = s.widgetHeight + padTop
+    }
+    return h
+  }
+  readonly property real rowContentHeight: Math.max(0, rowHeight - padTop)
+  readonly property int columns: displayCols
+  readonly property int displayCols: packed.displayCols
+  readonly property real desiredWidth: packed.desiredWidth
+  readonly property real desiredHeight: packed.desiredHeight
 
   readonly property int shownCount: groups.filter(g => g.shown).length
   readonly property int firstShown: groups.findIndex(g => g.shown)
@@ -431,8 +621,14 @@ Item {
 
   function spanFor(slot) {
     var w = !slot ? 0 : (slot.isStandIn ? slot.widgetWidth : steadyWidthOf(slot))
-    if (w <= 0) return 1
-    return Math.max(1, Math.min(columns, Math.ceil((w + padRight + gap) / (colWidth + gap))))
+    return TrayLayout.spanForWidth(w, baseCellWidth, gap, padRight, TrayLayout.MAX_WIDGET_COLS)
+  }
+  readonly property var spansById: {
+    var map = {}
+    for (var i = 0; i < slots.length; i++) {
+      map[widgetIdOf(slots[i])] = spanFor(slots[i])
+    }
+    return map
   }
 
   // Width of `span` columns starting at `col`, between whole-pixel boundaries.
@@ -449,104 +645,171 @@ Item {
     return Style.space(18)
   }
 
-  // Packs all shown groups into explicit GridLayout (row, col, span, topMargin)
-  // coordinates and computes reactive header/empty-drop anchors.
+  // Packs all shown groups into sparse GridLayout (row, col, span, topMargin)
+  // coordinates and computes viewport-independent desired dimensions, track
+  // holder metadata, and exact header/empty-drop anchors.
   readonly property var packed: {
-    var placements = {}
-    var sectionMeta = {}
-    var gridRow = 0
-    var pendingEmpty = []
-    var hadRows = false
+    var groupEntries = []
+    var maxActiveCols = 0
 
+    // First pass: resolve spans and compute bounds per shown group.
     for (var gi = 0; gi < groups.length; gi++) {
       var g = groups[gi]
-      if (!g || !g.shown) continue
-      if (favoritesOnly && (!g.items || g.items.length === 0)) continue
-
-      var hh = headerHeightFor(gi, g)
-      var visibleIds = []
-      var items = g.items || []
-      for (var k = 0; k < items.length; k++) {
-        var s = slotById[items[k]]
-        if (s && s.widgetHeight > 0) visibleIds.push(items[k])
+      if (!g || !g.shown) {
+        groupEntries.push(null)
+        continue
+      }
+      if (favoritesOnly && (!g.items || g.items.length === 0) && (!g.cells || g.cells.length === 0)) {
+        groupEntries.push(null)
+        continue
       }
 
-      if (visibleIds.length === 0) {
+      var rawCells = []
+      if (g.cells && g.cells.length > 0) {
+        rawCells = g.cells
+      } else {
+        var fallbackItems = g.items || []
+        var fbCols = Math.max(1, Math.min(4, fallbackItems.length))
+        for (var fi = 0; fi < fallbackItems.length; fi++) {
+          rawCells.push({ id: fallbackItems[fi], row: Math.floor(fi / fbCols), col: fi % fbCols })
+        }
+      }
+
+      var visCells = []
+      for (var k = 0; k < rawCells.length; k++) {
+        var rc = rawCells[k]
+        if (!rc) continue
+        var s = slotById[rc.id]
+        if (s && s.widgetHeight > 0) visCells.push({ id: rc.id, row: rc.row, col: rc.col })
+      }
+
+      var hh = headerHeightFor(gi, g)
+      if (visCells.length === 0) {
         if (!favoritesOnly) {
-          pendingEmpty.push({ index: gi, headerH: hh, blockH: hh + emptyDropH + sectionGap })
+          groupEntries.push({ index: gi, empty: true, headerH: hh, blockH: hh + emptyDropH + sectionGap })
+        } else {
+          groupEntries.push(null)
         }
         continue
       }
 
-      // Compute extra top margin needed above this group's first row for any
-      // empty groups sitting immediately above it, plus section spacing.
-      var extraAbove = hadRows ? sectionGap : 0
-      var emptyTotal = 0
-      for (var e = 0; e < pendingEmpty.length; e++) emptyTotal += pendingEmpty[e].blockH
-      var firstRowTop = extraAbove + emptyTotal + hh + padTop
+      var resolved = TrayLayout.resolveSpans(visCells, spansById, TrayLayout.MAX_WIDGET_COLS, TrayLayout.MAX_WIDGET_ROWS)
+      var gb = TrayLayout.groupBounds(resolved, spansById)
 
-      var firstId = visibleIds[0]
-      sectionMeta[gi] = {
+      if (gb.cols > maxActiveCols) maxActiveCols = gb.cols
+      groupEntries.push({
+        index: gi,
         empty: false,
-        anchorId: firstId,
-        headerOffset: padTop + hh,
-        headerH: hh
+        headerH: hh,
+        resolved: resolved,
+        bounds: gb
+      })
+    }
+
+    maxActiveCols = Math.max(1, maxActiveCols)
+    var cols = dragging
+      ? TrayLayout.dragBounds(maxActiveCols, 1, TrayLayout.MAX_WIDGET_COLS, TrayLayout.MAX_WIDGET_ROWS).cols
+      : maxActiveCols
+
+    // Second pass: compute placements, rowMeta, sectionMeta, and exact Y positions.
+    var placements = {}
+    var sectionMeta = {}
+    var rowMeta = []
+    var cursorY = 0
+    var gridRow = 0
+    var hadRows = false
+    var pendingEmpty = []
+
+    for (var ei = 0; ei < groupEntries.length; ei++) {
+      var entry = groupEntries[ei]
+      if (!entry) continue
+      if (entry.empty) {
+        pendingEmpty.push(entry)
+        continue
       }
 
-      // Anchor each pending empty group directly above this group's header.
-      var cursorAbove = padTop + hh
-      for (var pe = pendingEmpty.length - 1; pe >= 0; pe--) {
-        cursorAbove += pendingEmpty[pe].blockH
-        sectionMeta[pendingEmpty[pe].index] = {
+      var rowGapBefore = hadRows ? rowGap : 0
+      var extraAbove = hadRows ? sectionGap : 0
+      var emptyTotal = 0
+      var emptyCursor = cursorY + rowGapBefore + extraAbove
+      for (var pe = 0; pe < pendingEmpty.length; pe++) {
+        var emp = pendingEmpty[pe]
+        sectionMeta[emp.index] = {
           empty: true,
           trailing: false,
-          anchorId: firstId,
-          headerOffset: cursorAbove,
-          headerH: pendingEmpty[pe].headerH
+          groupTopY: emptyCursor,
+          headerH: emp.headerH,
+          displayRows: 0,
+          activeRows: 0
         }
+        emptyCursor += emp.blockH
+        emptyTotal += emp.blockH
       }
       pendingEmpty = []
 
-      // Pack visibleIds into GridLayout rows.
-      var col = 0
-      var localRow = 0
-      for (var m = 0; m < visibleIds.length; m++) {
-        var id = visibleIds[m]
-        var sp = spanFor(slotById[id])
-        if (col > 0 && col + sp > columns) {
-          localRow++
-          col = 0
-        }
-        placements[id] = {
-          row: gridRow + localRow,
-          col: col,
-          span: sp,
-          topMargin: localRow === 0 ? firstRowTop : padTop
-        }
-        col += sp
+      var groupTopY = emptyCursor
+      var gridTopY = groupTopY + entry.headerH
+      var firstRowTop = extraAbove + emptyTotal + entry.headerH + padTop
+      var groupDisplayRows = dragging
+        ? Math.min(TrayLayout.MAX_WIDGET_ROWS, entry.bounds.rows + 1)
+        : Math.max(1, entry.bounds.rows)
+      var startRow = gridRow
+
+      for (var lr = 0; lr < groupDisplayRows; lr++) {
+        rowMeta.push({
+          row: startRow + lr,
+          topMargin: lr === 0 ? firstRowTop : padTop
+        })
       }
-      gridRow += localRow + 1
+
+      for (var m = 0; m < entry.resolved.length; m++) {
+        var item = entry.resolved[m]
+        placements[item.id] = {
+          row: startRow + item.row,
+          col: item.col,
+          span: item.span,
+          topMargin: item.row === 0 ? firstRowTop : padTop,
+          groupIndex: entry.index,
+          localRow: item.row
+        }
+      }
+
+      sectionMeta[entry.index] = {
+        empty: false,
+        groupTopY: groupTopY,
+        gridTopY: gridTopY,
+        headerH: entry.headerH,
+        activeRows: entry.bounds.rows,
+        displayRows: groupDisplayRows,
+        startGridRow: startRow
+      }
+
+      gridRow += groupDisplayRows
+      cursorY = gridTopY + groupDisplayRows * rowHeight + (groupDisplayRows - 1) * rowGap
       hadRows = true
     }
 
-    // Trailing empty groups sit below host.height.
-    var trailingOffset = hadRows ? (rowGap + sectionGap) : 0
+    // Flush trailing empty groups with exact groupTopY positions.
+    var trailingCursor = cursorY + (hadRows ? (rowGap + sectionGap) : 0)
     for (var te = 0; te < pendingEmpty.length; te++) {
-      var item = pendingEmpty[te]
-      sectionMeta[item.index] = {
+      var tItem = pendingEmpty[te]
+      sectionMeta[tItem.index] = {
         empty: true,
         trailing: true,
-        trailingOffset: trailingOffset,
-        headerH: item.headerH
+        groupTopY: trailingCursor,
+        headerH: tItem.headerH,
+        displayRows: 0,
+        activeRows: 0
       }
-      trailingOffset += item.blockH
+      trailingCursor += tItem.blockH
     }
+    if (pendingEmpty.length > 0) cursorY = trailingCursor
 
-    // Any slot not present in groups (e.g., while favoritesOnly hides it) still
-    // needs a unique non-colliding row so GridLayout never warns about cell (0, 0).
-    var hiddenRow = gridRow
+    // Place hidden/unplaced slots starting after the phantom col-track row
+    // (gridRow) and Omarchy DragSpacer guard row (gridRow + 1).
+    var hiddenRow = gridRow + 2
     for (var si = 0; si < slots.length; si++) {
-      var sid = String(slots[si].moduleName)
+      var sid = widgetIdOf(slots[si])
       if (!placements[sid]) {
         placements[sid] = {
           row: hiddenRow++,
@@ -560,12 +823,17 @@ Item {
     return {
       placements: placements,
       sections: sectionMeta,
-      trailingHeight: pendingEmpty.length > 0 ? trailingOffset : 0
+      rowMeta: rowMeta,
+      totalGridRows: gridRow,
+      displayCols: cols,
+      activeCols: maxActiveCols,
+      desiredWidth: cols * colWidth + Math.max(0, cols - 1) * gap,
+      desiredHeight: cursorY
     }
   }
 
-  width: Math.max(viewportWidth, host.childrenRect.width)
-  height: host.childrenRect.height + packed.trailingHeight
+  width: Math.max(viewportWidth, desiredWidth)
+  height: desiredHeight
 
   function editGroup(index) {
     var sec = sectionRepeater.itemAt(index)
@@ -586,13 +854,17 @@ Item {
   property point dragPoint: Qt.point(0, 0)
   property int dropGroup: -1
   property int dropIndex: 0
-  property real dropBarX: 0
-  property real dropBarY: 0
-  property real dropBarH: Style.space(24)
+  property int dropRow: 0
+  property int dropCol: 0
+  property int dragSpan: 1
+  property real dropCellX: 0
+  property real dropCellY: 0
+  property real dropCellW: 0
+  property real dropCellH: 0
   readonly property bool dragging: dragId !== ""
   readonly property Item dragSpace: ghostLayer || shelf
 
-  onFavoritesOnlyChanged: if (favoritesOnly) { cancelDrag(); editingGroup = -1 }
+  onFavoritesOnlyChanged: { cancelDrag(); editingGroup = -1 }
   onDisplayedChanged: {
     if (!displayed) { cancelDrag(); editingGroup = -1 }
     else if (!favoritesOnly) refreshSnapshots()
@@ -601,6 +873,7 @@ Item {
   function beginDrag(widgetId, label, point) {
     dragId = widgetId
     dragLabel = label
+    dragSpan = spansById[widgetId] || 1
     updateDrag(point)
   }
 
@@ -609,65 +882,51 @@ Item {
     dragPoint = point
     var p = shelf.mapFromItem(dragSpace, point.x, point.y)
 
-    // Pick the shown section under the pointer.
+    // Pick the shown section under the pointer from packed section bounds
+    // (section headers are hidden in favoritesOnly).
     var targetGroup = -1
     var bestSecY = -Infinity
-    for (var si = 0; si < sectionRepeater.count; si++) {
-      var sec = sectionRepeater.itemAt(si)
-      if (!sec || !sec.visible) continue
-      if (targetGroup < 0 || (p.y >= sec.y && sec.y >= bestSecY)) {
+    var sections = packed.sections || {}
+    for (var si = 0; si < groups.length; si++) {
+      var sm = sections[si]
+      if (!sm) continue
+      if (targetGroup < 0 || (p.y >= sm.groupTopY && sm.groupTopY >= bestSecY)) {
         targetGroup = si
-        bestSecY = sec.y
+        bestSecY = sm.groupTopY
       }
     }
     if (targetGroup < 0) { dropGroup = -1; return }
 
-    var group = groups[targetGroup]
-    var items = (group && group.items) ? group.items : []
-    if (items.length === 0) {
+    var meta = packed.sections[targetGroup] || null
+    if (!meta || meta.empty) {
       dropGroup = targetGroup
+      dropRow = 0
+      dropCol = 0
       dropIndex = 0
       return
     }
 
-    // Find the closest visible widget inside targetGroup.
-    var bestIdx = -1
-    var bestDist = Infinity
-    var bestSlot = null
-    for (var i = 0; i < items.length; i++) {
-      var slot = slotById[items[i]]
-      if (!slot || !slot.visible || slot.widgetHeight <= 0) continue
-      var cx = slot.x + slot.width / 2
-      var cy = slot.y + slot.height / 2
-      var dx = p.x - cx
-      var dy = (p.y - cy) * 2.5
-      var d = dx * dx + dy * dy
-      if (d < bestDist) {
-        bestDist = d
-        bestIdx = i
-        bestSlot = slot
-      }
-    }
-    if (!bestSlot) {
-      dropGroup = targetGroup
-      dropIndex = 0
-      return
-    }
-    var after = p.x >= (bestSlot.x + bestSlot.width / 2)
-    var cellX = bestSlot.x - leadOf(bestSlot)
+    var pitchX = colWidth + gap
+    var pitchY = rowHeight + rowGap
+    var lx = LayoutMirroring.enabled ? (shelf.desiredWidth - p.x) : p.x
+    var localY = Math.max(0, p.y - meta.gridTopY)
     dropGroup = targetGroup
-    dropIndex = after ? bestIdx + 1 : bestIdx
-    dropBarX = after ? (cellX + reservedOf(bestSlot) + Style.space(2)) : Math.max(0, cellX - Style.space(4))
-    dropBarY = bestSlot.y + Style.space(2)
-    dropBarH = Math.max(Style.space(16), bestSlot.height - Style.space(4))
+    dropCol = Math.max(0, Math.min(Math.max(0, shelf.displayCols - dragSpan), Math.floor(lx / pitchX)))
+    dropRow = Math.max(0, Math.min(Math.max(0, meta.displayRows - 1), Math.floor(localY / pitchY)))
+    dropCellW = spanPixels(dropCol, dragSpan)
+    dropCellH = rowHeight
+    var cellStartX = Math.floor(dropCol * pitchX)
+    dropCellX = LayoutMirroring.enabled ? (shelf.desiredWidth - cellStartX - dropCellW) : cellStartX
+    dropCellY = meta.gridTopY + dropRow * pitchY
   }
 
   function endDrag() {
     var id = dragId
     var g = dropGroup
-    var idx = dropIndex
+    var r = dropRow
+    var c = dropCol
     cancelDrag()
-    if (id !== "" && g >= 0) moved(id, g, idx)
+    if (id !== "" && g >= 0) movedToCell(id, g, r, c)
   }
 
   function cancelDrag() {
@@ -675,6 +934,9 @@ Item {
     dragLabel = ""
     dropGroup = -1
     dropIndex = 0
+    dropRow = 0
+    dropCol = 0
+    dragSpan = 1
   }
 
   // Small glyph button used in section headings (matches AppGrid.qml).
@@ -718,31 +980,42 @@ Item {
 
   Item {
     id: host
-    width: shelf.displayed ? childrenRect.width : 0
-    height: shelf.displayed ? childrenRect.height : 0
+    width: shelf.displayed ? shelf.desiredWidth : 0
+    height: shelf.displayed ? shelf.desiredHeight : 0
 
     // Ancestor DragHandler: child widgets receive Left/Right/Middle clicks
     // first, while drags (>= 6px on LeftButton) take over to reorder widgets.
     DragHandler {
       id: widgetDrag
-      enabled: !shelf.favoritesOnly && shelf.displayed
+      enabled: shelf.displayed
       target: null
       acceptedButtons: Qt.LeftButton
       dragThreshold: Style.space(6)
       property var pressedSlot: null
+      property bool grabCanceled: false
+      onGrabChanged: function(transition, point) {
+        if (transition === PointerDevice.CancelGrabExclusive || transition === PointerDevice.CancelGrabPassive) {
+          grabCanceled = true
+          if (shelf.dragging) shelf.cancelDrag()
+        }
+      }
       onActiveChanged: {
         if (active) {
+          grabCanceled = false
           var press = centroid.pressPosition
           var slot = shelf.slotAt(press.x, press.y)
           if (!slot) return
           pressedSlot = slot
-          var meta = slot.host ? slot.host.registryMetadata : null
-          var label = meta ? String(meta.displayName || slot.moduleName) : String(slot.moduleName)
           var p = host.mapToItem(shelf.dragSpace, centroid.position.x, centroid.position.y)
-          shelf.beginDrag(String(slot.moduleName), label, p)
+          shelf.beginDrag(shelf.widgetIdOf(slot), shelf.labelForSlot(slot), p)
         } else if (pressedSlot) {
+          var canceled = grabCanceled
+          grabCanceled = false
           pressedSlot = null
-          if (shelf.dragging) shelf.endDrag()
+          if (shelf.dragging) {
+            if (canceled || !enabled) shelf.cancelDrag()
+            else shelf.endDrag()
+          }
         }
       }
       onCentroidChanged: {
@@ -755,9 +1028,86 @@ Item {
   }
 
   Binding { target: shelf.grid; property: "flow"; value: GridLayout.LeftToRight; when: !!shelf.grid }
-  Binding { target: shelf.grid; property: "columns"; value: shelf.columns; when: !!shelf.grid }
+  Binding { target: shelf.grid; property: "columns"; value: TrayLayout.MAX_WIDGET_COLS + 1; when: !!shelf.grid }
   Binding { target: shelf.grid; property: "rowSpacing"; value: shelf.rowGap; when: !!shelf.grid }
   Binding { target: shelf.grid; property: "columnSpacing"; value: shelf.gap; when: !!shelf.grid }
+
+  // Subtle rounded grid guides and dashed +1 expansion ring shown while dragging.
+  Canvas {
+    id: sparseGridOverlay
+    anchors.fill: parent
+    visible: shelf.dragging
+    z: 5
+    enabled: false
+
+    onVisibleChanged: if (visible) requestPaint()
+    onWidthChanged: if (visible) requestPaint()
+    onHeightChanged: if (visible) requestPaint()
+
+    Connections {
+      target: shelf
+      function onPackedChanged() { if (sparseGridOverlay.visible) sparseGridOverlay.requestPaint() }
+    }
+
+    onPaint: {
+      var ctx = getContext("2d")
+      ctx.clearRect(0, 0, width, height)
+      if (!shelf.dragging) return
+
+      var fg = shelf.foreground
+      var accent = Commons.Color.accent
+      var pitchX = shelf.colWidth + shelf.gap
+      var pitchY = shelf.rowHeight + shelf.rowGap
+      var radius = Style.space(4)
+      var activeCols = shelf.packed.activeCols
+      var cols = shelf.displayCols
+      var sections = shelf.packed.sections
+      var rtl = LayoutMirroring.enabled
+
+      function drawRoundedRect(rx, ry, rw, rh, rad) {
+        var r = Math.min(rad, rw / 2, rh / 2)
+        ctx.beginPath()
+        ctx.moveTo(rx + r, ry)
+        ctx.lineTo(rx + rw - r, ry)
+        ctx.quadraticCurveTo(rx + rw, ry, rx + rw, ry + r)
+        ctx.lineTo(rx + rw, ry + rh - r)
+        ctx.quadraticCurveTo(rx + rw, ry + rh, rx + rw - r, ry + rh)
+        ctx.lineTo(rx + r, ry + rh)
+        ctx.quadraticCurveTo(rx, ry + rh, rx, ry + rh - r)
+        ctx.lineTo(rx, ry + r)
+        ctx.quadraticCurveTo(rx, ry, rx + r, ry)
+        ctx.closePath()
+      }
+
+      ctx.lineWidth = 1
+      for (var gi in sections) {
+        var meta = sections[gi]
+        if (!meta || meta.empty) continue
+        for (var r = 0; r < meta.displayRows; r++) {
+          var cy = meta.gridTopY + r * pitchY
+          var isExpandRow = (r === meta.activeRows)
+          for (var c = 0; c < cols; c++) {
+            var cw = shelf.spanPixels(c, 1)
+            var startX = Math.floor(c * pitchX)
+            var cx = rtl ? (shelf.desiredWidth - startX - cw) : startX
+            var isExpandCol = (c === activeCols)
+            var isExpand = isExpandCol || isExpandRow
+
+            drawRoundedRect(cx + 0.5, cy + 0.5, Math.max(0, cw - 1), Math.max(0, shelf.rowHeight - 1), radius)
+            if (isExpand) {
+              ctx.setLineDash([3, 3])
+              ctx.strokeStyle = Qt.rgba(accent.r, accent.g, accent.b, 0.35)
+            } else {
+              ctx.setLineDash([])
+              ctx.strokeStyle = Qt.rgba(fg.r, fg.g, fg.b, 0.09)
+            }
+            ctx.stroke()
+          }
+        }
+      }
+      ctx.setLineDash([])
+    }
+  }
 
   // Section headings, divider lines, and empty-group drop zones.
   Repeater {
@@ -770,7 +1120,6 @@ Item {
       required property int index
 
       readonly property var meta: shelf.packed.sections[index] || null
-      readonly property var anchorSlot: meta && meta.anchorId ? (shelf.slotById[meta.anchorId] || null) : null
       readonly property bool first: index === shelf.firstShown
       readonly property bool last: index === shelf.lastShown
       readonly property bool blank: modelData.label === ""
@@ -794,13 +1143,8 @@ Item {
 
       visible: !shelf.favoritesOnly && !!meta && modelData.shown
       x: 0
-      y: {
-        if (!meta) return 0
-        if (meta.empty && meta.trailing) return shelf.sectionHost.height + meta.trailingOffset
-        if (anchorSlot) return Math.max(0, anchorSlot.y - meta.headerOffset)
-        return 0
-      }
-      width: shelf.viewportWidth
+      y: meta ? meta.groupTopY : 0
+      width: shelf.width
       height: sectionHeaderH + (empty ? shelf.emptyDropH : 0)
 
       Item {
@@ -957,9 +1301,9 @@ Item {
     Item {
       id: cell
       required property var modelData
-      readonly property string widgetId: modelData.moduleName
+      readonly property string widgetId: shelf.widgetIdOf(modelData)
       readonly property var metadata: modelData.host ? modelData.host.registryMetadata : null
-      readonly property string displayName: metadata ? metadata.displayName : widgetId
+      readonly property string displayName: shelf.labelForSlot(modelData)
       readonly property bool pinned: placement === "in-tray-favorite"
       readonly property string placement: shelf.placementFor(widgetId)
       readonly property bool starred: placement !== "in-tray"
@@ -992,9 +1336,9 @@ Item {
         return null
       }
 
-      x: modelData.x - lead
+      x: modelData.x - (LayoutMirroring.enabled ? cell.trailing : cell.lead)
       y: modelData.y - shelf.padTop
-      width: modelData.width + slack + shelf.padRight
+      width: LayoutMirroring.enabled ? (cell.lead + modelData.width + cell.trailing) : (modelData.width + slack + shelf.padRight)
       height: modelData.height + shelf.padTop
       visible: available && modelData.visible && modelData.height > 0
 
@@ -1062,7 +1406,7 @@ Item {
       // Non-interactive paint only; clicks still go straight to the hosted widget.
       Rectangle {
         id: recolorFill
-        x: cell.lead
+        x: LayoutMirroring.enabled ? cell.trailing : cell.lead
         y: shelf.padTop
         width: cell.modelData.width
         height: cell.modelData.height
@@ -1071,7 +1415,7 @@ Item {
         layer.enabled: shelf.displayed && shelf.needsRecolor
       }
       MultiEffect {
-        x: cell.lead
+        x: LayoutMirroring.enabled ? cell.trailing : cell.lead
         y: shelf.padTop
         width: cell.modelData.width
         height: cell.modelData.height
@@ -1134,19 +1478,22 @@ Item {
     }
   }
 
-  // Drop insertion bar for non-empty target groups.
+  // Drop cell highlight for non-empty target groups.
   Rectangle {
     visible: shelf.dragging && shelf.dropGroup >= 0
-      && shelf.groups[shelf.dropGroup] && shelf.groups[shelf.dropGroup].items.length > 0
+      && shelf.packed.sections[shelf.dropGroup] && !shelf.packed.sections[shelf.dropGroup].empty
     z: 20
-    width: 2
-    height: shelf.dropBarH
-    radius: 1
-    color: Commons.Color.accent
-    x: shelf.dropBarX
-    y: shelf.dropBarY
+    radius: Style.space(4)
+    border.width: 1.5
+    border.color: Commons.Color.accent
+    color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.14)
+    x: shelf.dropCellX
+    y: shelf.dropCellY
+    width: shelf.dropCellW
+    height: shelf.dropCellH
     Behavior on x { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
     Behavior on y { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
+    Behavior on width { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
   }
 
   // Floating drag pill following the cursor in ghostLayer.

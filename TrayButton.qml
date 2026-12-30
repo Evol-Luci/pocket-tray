@@ -17,7 +17,7 @@ BarWidget {
   readonly property bool favoritesOpen: page === "favorites"
   readonly property bool trayMenuOpen: page === "menu"
   readonly property bool contextMenuOpen: page === "context"
-  readonly property bool pointerOverFavorites: triggerHover.hovered || card.cardHovered || edgeTabs.hovered
+  readonly property bool pointerOverFavorites: triggerHover.hovered || card.cardHovered || edgeTabs.hovered || shelf.dragging || appRail.dragging
   readonly property color foreground: Commons.Color.popups.text
   readonly property color barForeground: bar ? bar.barForeground : Commons.Color.foreground
   readonly property string fontFamily: Style.font.family
@@ -115,6 +115,8 @@ BarWidget {
   // with them; the menus have none.
   property bool edgeTabsShown: false
   onPageChanged: {
+    shelf.cancelDrag()
+    appRail.cancelDrag()
     if (page !== "") edgeTabsShown = page === "favorites" || page === "full"
     if (page === "favorites" || page === "full") {
       lastShelfPage = page
@@ -463,10 +465,27 @@ BarWidget {
       items: matches.map(m => m.key)
     }]
   }
-  readonly property var favoriteGroups: [{
-    cat: -2, name: undefined, label: "", shown: true, offline: [],
-    items: Layout.flatten(layoutGroups).filter(key => placementFor(key) === Layout.PLACE_FAVORITE)
-  }]
+  readonly property var favoriteAppInfos: {
+    var ordered = Layout.flatten(layoutGroups)
+    var seen = {}
+    var out = []
+    for (var i = 0; i < ordered.length; i++) {
+      var key = ordered[i]
+      if (!key || seen[key]) continue
+      if (placementFor(key) !== Layout.PLACE_FAVORITE) continue
+      var item = appMap[key]
+      if (!item) continue
+      seen[key] = true
+      out.push({ id: key, name: appName(item, key), cat: 0 })
+    }
+    return out
+  }
+  readonly property var favoriteGroups: Layout.effective(
+    favoriteAppInfos, settings.favoriteLayout, { 0: "" }, [0]
+  )
+  function saveFavoriteLayout(layout) {
+    persistSettings({ favoriteLayout: layout })
+  }
   // On-tray apps in the same order as the full tray.
   readonly property var barEntries: Layout.flatten(layoutGroups)
     .filter(key => !!appMap[key] && placementFor(key) === Layout.PLACE_BAR)
@@ -478,9 +497,10 @@ BarWidget {
     var count = flatVisibleAppIds.length
     if (count <= 0) return
     appKeyboardActive = true
+    var navGroups = drawer ? displayedLayoutGroups : favoriteGroups
     if (appCursorIndex < 0) appCursorIndex = 0
-    else appCursorIndex = Layout.moveGridCursor(appCursorIndex, dx, dy, appGrid.cols, count)
-    Qt.callLater(() => { if (root.focusedAppId) appGrid.revealTile(root.focusedAppId) })
+    else appCursorIndex = Layout.moveGroupedCursor(navGroups, appCursorIndex, dx, dy, 1)
+    Qt.callLater(() => { if (root.focusedAppId) appRail.revealTile(root.focusedAppId) })
   }
 
   function openFilter() {
@@ -501,25 +521,60 @@ BarWidget {
   function saveLayout(layout) {
     persistSettings({ layout: layout })
   }
-  // A new group is blank (a plain rule); open its heading for typing once the
-  // saved layout has come back around.
-  property int pendingEdit: -1
   function addGroup() {
-    pendingEdit = layoutGroups.length
     saveLayout(Layout.addGroup(layoutGroups))
   }
-  onLayoutGroupsChanged: {
-    if (pendingEdit >= 0 && layoutGroups.length > pendingEdit) {
-      var index = pendingEdit
-      pendingEdit = -1
-      Qt.callLater(() => appGrid.editGroup(index))
+  readonly property var widgetLayoutGroups: Layout.effective(
+    shelf.widgetInfos, settings.widgetLayout, { 0: "" }, [0],
+    { legacyCols: 6, maxCols: Layout.MAX_WIDGET_COLS, maxRows: Layout.MAX_WIDGET_ROWS, spans: shelf.spansById }
+  )
+  readonly property bool showAppRail: root.drawer
+    ? (root.showTrayApps && (root.visibleEntries.length > 0 || root.filterOpen))
+    : (root.favoritesOpen && root.favoriteEntries.length > 0)
+  readonly property bool railOnLeft: edgeTabs.ids.length > 0 ? edgeTabs.onLeft : true
+  readonly property real mainPad: root.drawer ? Style.space(12) : Style.space(10)
+  readonly property real minMainInnerW: root.drawer ? Style.space(220) : Style.space(160)
+  readonly property real mainInnerDesiredW: Math.max(
+    minMainInnerW,
+    (root.drawer || shelf.hasFavorites) ? shelf.desiredWidth : 0,
+    root.filterOpen ? Style.space(220) : 0
+  )
+  readonly property real borderHInset: Border.left(card.borderSpec) + Border.right(card.borderSpec)
+  readonly property real drawerDesiredW: (root.showAppRail ? appRail.railWidth : 0) + mainInnerDesiredW + mainPad * 2 + borderHInset
+  readonly property real mainDesiredH: mainChrome.implicitHeight
+    + Style.space(6)
+    + column.implicitHeight
+    + mainPad * 2
+  readonly property real drawerDesiredH: Math.max(
+    mainDesiredH,
+    root.showAppRail ? appRail.desiredHeight : 0,
+    !root.drawer ? Style.space(24) + mainPad * 2 : 0
+  )
+  readonly property var favoriteWidgetInfos: {
+    var infoById = {}
+    var infos = shelf.widgetInfos
+    for (var i = 0; i < infos.length; i++) infoById[infos[i].id] = infos[i]
+    var ordered = Layout.flatten(widgetLayoutGroups)
+    var seen = {}
+    var out = []
+    for (var j = 0; j < ordered.length; j++) {
+      var id = ordered[j]
+      if (!id || seen[id]) continue
+      if (widgetPlacementFor(id) !== Layout.PLACE_FAVORITE) continue
+      var info = infoById[id]
+      if (!info) continue
+      seen[id] = true
+      out.push({ id: id, name: info.name, cat: 0 })
     }
+    return out
   }
-  readonly property var widgetLayoutGroups: Layout.effective(shelf.widgetInfos, settings.widgetLayout, { 0: "" }, [0])
-  readonly property var favoriteWidgetGroups: [{
-    cat: -2, name: undefined, label: "", shown: true, allItems: [],
-    items: Layout.flatten(widgetLayoutGroups).filter(id => widgetPlacementFor(id) === Layout.PLACE_FAVORITE)
-  }]
+  readonly property var favoriteWidgetGroups: Layout.effective(
+    favoriteWidgetInfos, settings.favoriteWidgetLayout, { 0: "" }, [0],
+    { legacyCols: 6, maxCols: Layout.MAX_WIDGET_COLS, maxRows: Layout.MAX_WIDGET_ROWS, spans: shelf.spansById }
+  )
+  function saveFavoriteWidgetLayout(layout) {
+    persistSettings({ favoriteWidgetLayout: layout })
+  }
   function saveWidgetLayout(layout) {
     persistSettings({ widgetLayout: layout })
   }
@@ -800,7 +855,15 @@ BarWidget {
     flickable: body
     tabHolders: edgeTabs.holders
     onTogglePin: widgetId => root.cycleWidgetPlacement(widgetId)
-    onMoved: (id, group, index) => root.saveWidgetLayout(Layout.moveItem(root.widgetLayoutGroups, id, group, index))
+    onMoved: (id, group, index) => {
+      if (shelf.favoritesOnly) root.saveFavoriteWidgetLayout(Layout.moveItem(root.favoriteWidgetGroups, id, group, index))
+      else root.saveWidgetLayout(Layout.moveItem(root.widgetLayoutGroups, id, group, index))
+    }
+    onMovedToCell: (id, group, row, col) => {
+      var opts = { spans: shelf.spansById, maxCols: Layout.MAX_WIDGET_COLS, maxRows: Layout.MAX_WIDGET_ROWS }
+      if (shelf.favoritesOnly) root.saveFavoriteWidgetLayout(Layout.moveItemToCell(root.favoriteWidgetGroups, id, group, row, col, opts))
+      else root.saveWidgetLayout(Layout.moveItemToCell(root.widgetLayoutGroups, id, group, row, col, opts))
+    }
     onRenamed: (group, name) => root.saveWidgetLayout(Layout.renameGroup(root.widgetLayoutGroups, group, name))
     onShifted: (group, delta) => {
       var next = Layout.shiftGroup(root.widgetLayoutGroups, group, delta)
@@ -825,7 +888,7 @@ BarWidget {
     borderSpec: card.borderSpec
     cardX: card.cardOrigin.x
     cardY: card.cardOrigin.y
-    cardWidth: card.contentWidth
+    cardWidth: card.drawnWidth
     screenWidth: card.screenW
     screenHeight: card.screenH
     onAboutToOpenApp: root.close()
@@ -873,72 +936,6 @@ BarWidget {
     PanelToolTip { visible: action.containsMouse && action.tip !== ""; text: action.tip }
   }
 
-  component SectionBar: Item {
-    id: secBar
-    property string iconGlyph: ""
-    property string iconTip: ""
-    property string addTip: ""
-    property bool showSearch: false
-    property bool searchActive: false
-    property string searchTip: ""
-    signal addClicked()
-    signal searchClicked()
-    width: parent ? parent.width : 0
-    height: Style.space(22)
-
-    Item {
-      id: badge
-      anchors.left: parent.left
-      anchors.verticalCenter: parent.verticalCenter
-      width: Style.space(20)
-      height: Style.space(20)
-      HoverHandler { id: badgeHover }
-      Text {
-        anchors.centerIn: parent
-        textFormat: Text.PlainText
-        text: secBar.iconGlyph
-        font.family: root.fontFamily
-        font.pixelSize: Style.font.bodySmall
-        color: root.foreground
-        opacity: badgeHover.hovered ? 0.95 : 0.62
-        Behavior on opacity { NumberAnimation { duration: Style.duration(110) } }
-      }
-      PanelToolTip { visible: badgeHover.hovered && secBar.iconTip !== ""; text: secBar.iconTip }
-    }
-
-    Rectangle {
-      anchors.verticalCenter: parent.verticalCenter
-      anchors.left: badge.right
-      anchors.leftMargin: Style.space(6)
-      anchors.right: secActions.left
-      anchors.rightMargin: Style.space(6)
-      height: 1
-      color: root.foreground
-      opacity: 0.16
-    }
-
-    Row {
-      id: secActions
-      anchors.right: parent.right
-      anchors.verticalCenter: parent.verticalCenter
-      spacing: Style.space(2)
-
-      IconAction {
-        visible: secBar.showSearch
-        glyphText: "\u{F0349}"
-        active: secBar.searchActive
-        tip: secBar.searchTip
-        onClicked: secBar.searchClicked()
-      }
-
-      IconAction {
-        glyphText: "\u{F0415}"
-        tip: secBar.addTip
-        onClicked: secBar.addClicked()
-      }
-    }
-  }
-
   WidgetDrawer {
     id: card
     anchorItem: root
@@ -950,27 +947,28 @@ BarWidget {
     focusTarget: root.trayMenuOpen ? menuKeyCatcher : (root.contextMenuOpen ? contextKeyCatcher : bodyKeyCatcher)
     onCardOpacityChanged: if (cardOpacity <= 0) root.maybeParkShelf()
     onVisibleChanged: if (!visible) root.resetTrayMenu()
-    padding: (root.trayMenuOpen || root.contextMenuOpen) ? Style.space(8) : (root.drawer ? Style.space(12) : Style.space(10))
+    padding: (root.trayMenuOpen || root.contextMenuOpen) ? Style.space(8) : 0
+    sideReserve: (root.drawer || root.favoritesOpen) ? edgeTabs.reservedSideWidth : 0
+    lockOrigin: shelf.dragging || appRail.dragging
     contentWidth: fittedContentWidth(
       root.trayMenuOpen ? Style.space(248)
-      : (root.contextMenuOpen ? Style.space(292)
-      : (root.drawer ? Style.space(336) : Style.space(264)))
+      : (root.contextMenuOpen ? Style.space(292) : root.drawerDesiredW)
     )
     edgeRects: edgeTabs.hitRects
     // Never shorter than the tabs beside it.
     contentHeight: Math.max(root.drawer || root.favoritesOpen ? cappedContentHeight(edgeTabs.minimumCardHeight) : 0, fittedContentHeight(
       root.trayMenuOpen ? (menuHeader.implicitHeight + trayMenuColumn.implicitHeight)
       : (root.contextMenuOpen ? (contextMenuTop.implicitHeight + contextAppsColumn.implicitHeight)
-      : Math.max(column.implicitHeight, !root.drawer ? Style.space(24) : 0)),
+      : root.drawerDesiredH),
       root.trayMenuOpen ? Style.space(440)
-      : (root.contextMenuOpen ? Style.space(440) + edgeTabs.ids.length * Style.space(30) : Style.space(480))
+      : (root.contextMenuOpen ? Style.space(440) + edgeTabs.ids.length * Style.space(30) : 0)
     ))
 
     PanelKeyCatcher {
       id: bodyKeyCatcher
       anchors.fill: parent
       enabled: !root.trayMenuOpen && !root.contextMenuOpen
-      blocked: appGrid.editingAny || shelf.editingGroup >= 0 || filterField.activeFocus
+      blocked: shelf.editingGroup >= 0 || filterField.activeFocus
       onCloseRequested: {
         if (edgeTabs.keyActive) edgeTabs.leaveKeys()
         else if (root.filterOpen || root.filterQuery !== "") root.closeFilter()
@@ -984,7 +982,7 @@ BarWidget {
       onActivateRequested: function(modifiers) {
         if (edgeTabs.keyActive) { edgeTabs.activateKeys(); return }
         if (!root.drawer || !root.focusedAppId) return
-        appGrid.activateTile(root.focusedAppId, !!(modifiers & Qt.ShiftModifier))
+        appRail.activateTile(root.focusedAppId, !!(modifiers & Qt.ShiftModifier))
       }
       onTextKey: function(t) {
         if (!root.drawer) return
@@ -995,46 +993,72 @@ BarWidget {
         }
         edgeTabs.leaveKeys()
         if (t === "/") root.openFilter()
-        else if ((t === "m" || t === "M") && root.focusedAppId) appGrid.activateTile(root.focusedAppId, true)
+        else if ((t === "m" || t === "M") && root.focusedAppId) appRail.activateTile(root.focusedAppId, true)
         else if ((t === "s" || t === "S") && root.focusedAppId) root.cycleAppPlacement(root.focusedAppId)
       }
 
-      Flickable {
-        id: body
+      AppRail {
+        id: appRail
+        x: root.railOnLeft ? 0 : (parent.width - width)
+        y: 0
+        width: railWidth
+        height: parent.height
+        visible: root.showAppRail && !root.trayMenuOpen && !root.contextMenuOpen
+        groups: root.drawer ? root.displayedLayoutGroups : root.favoriteGroups
+        appMap: root.appMap
+        pins: root.pinnedIds
+        placementFor: root.placementFor
+        favoriteAccent: root.pocketAccent
+        barAccent: root.onBarAccent
+        strings: catalog
+        nameFor: root.appName
+        iconFor: root.appIcon
+        iconAllowsFile: root.appIconAllowsFile
+        opensMenuFor: root.opensMenuFor
+        foreground: root.foreground
+        editable: (root.drawer && !root.filteringApps) || root.favoritesOpen
+        showStars: root.drawer
+        monochromeIcons: root.monochromeIcons
+        onLeft: root.railOnLeft
+        focusedId: root.focusedAppId
+        keyboardActive: root.drawer && root.appKeyboardActive
+        ghostLayer: dragLayer
+        onMenuRequested: (app, anchor, mouse) => root.appMenu(app, anchor, mouse)
+        onTogglePin: id => root.cycleAppPlacement(id)
+        onMoved: (id, group, index) => {
+          if (root.favoritesOpen) root.saveFavoriteLayout(Layout.moveItem(root.favoriteGroups, id, group, index))
+          else root.saveLayout(Layout.moveItem(root.layoutGroups, id, group, index))
+        }
+      }
+
+      Item {
+        id: mainPane
+        readonly property real railReserve: root.showAppRail ? appRail.railWidth : 0
+        x: root.railOnLeft ? railReserve : 0
+        y: 0
+        width: Math.max(0, parent.width - railReserve)
+        height: parent.height
+        // Keep visible while shelf is hosted so Bar.qml never tears down ModuleSlots.
         visible: (!root.trayMenuOpen && !root.contextMenuOpen) || root.shelfInDrawer
         opacity: (root.trayMenuOpen || root.contextMenuOpen) ? 0 : 1
         enabled: !root.trayMenuOpen && !root.contextMenuOpen
-        anchors.fill: parent
-        contentWidth: width
-        contentHeight: column.implicitHeight
-        boundsBehavior: Flickable.StopAtBounds
-        interactive: contentHeight > height
-        clip: true
-        Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
-        WheelScroll { flickable: body; enabled: body.interactive }
-
-        // Sleek symbol-only button in Favorites to jump to the Full Tray.
-        IconAction {
-          id: allButton
-          visible: root.favoritesOpen
-          z: 5
-          anchors.top: parent.top
-          anchors.right: parent.right
-          glyphText: "\u{F003B}"
-          tip: root.hasFavorites ? catalog.t("full") : catalog.t("choose")
-          onClicked: root.showPage("full")
-        }
 
         Column {
-          id: column
-          width: body.width - (body.interactive ? Style.space(8) : 0) - (root.favoritesOpen ? Style.space(26) : 0)
+          id: mainChrome
+          anchors.top: parent.top
+          anchors.topMargin: root.mainPad
+          anchors.left: parent.left
+          anchors.leftMargin: root.mainPad
+          anchors.right: parent.right
+          anchors.rightMargin: root.mainPad
           spacing: Style.space(6)
 
-          // Compact header: the pocket in the popup ink, then the name. In
-          // Favorites it sits beside the full-tray button, which stays put.
           Item {
+            id: mainHeader
             width: parent.width
-            height: Style.space(22)
+            implicitHeight: Style.space(22)
+            height: implicitHeight
+
             Row {
               anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
@@ -1057,18 +1081,54 @@ BarWidget {
                 font.bold: true
               }
             }
-          }
 
-          SectionBar {
-            visible: root.drawer
-            iconGlyph: "\u{F0614}"
-            iconTip: catalog.t("groupApps")
-            addTip: catalog.t("newGroup")
-            showSearch: root.visibleEntries.length > 0
-            searchActive: root.filterOpen
-            searchTip: catalog.t("filterToggle")
-            onAddClicked: root.addGroup()
-            onSearchClicked: root.filterOpen ? root.closeFilter() : root.openFilter()
+            Row {
+              visible: root.drawer
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(4)
+
+              Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: widgetsBadgeText.implicitWidth + Style.space(10)
+                height: Math.max(Style.space(16), widgetsBadgeText.implicitHeight + Style.space(3))
+                radius: height / 2
+                color: "transparent"
+                border.width: 1
+                border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.16)
+
+                Text {
+                  id: widgetsBadgeText
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: catalog.t("widgetsBadge")
+                  color: root.foreground
+                  opacity: 0.62
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(8, Style.font.caption - 2)
+                  font.bold: true
+                  font.letterSpacing: 0.5
+                  font.capitalization: Font.AllUppercase
+                }
+              }
+
+              IconAction {
+                anchors.verticalCenter: parent.verticalCenter
+                glyphText: "\u{F0415}"
+                tip: catalog.t("newWidgetGroup")
+                onClicked: root.addWidgetGroup()
+              }
+            }
+
+            IconAction {
+              id: allButton
+              visible: root.favoritesOpen
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              glyphText: "\u{F003B}"
+              tip: root.hasFavorites ? catalog.t("full") : catalog.t("choose")
+              onClicked: root.showPage("full")
+            }
           }
 
           TextField {
@@ -1090,7 +1150,7 @@ BarWidget {
             onAccepted: {
               if (root.flatVisibleAppIds.length > 0) {
                 var target = root.focusedAppId || root.flatVisibleAppIds[0]
-                appGrid.activateTile(target, false)
+                appRail.activateTile(target, false)
               }
             }
             Keys.onEscapePressed: function(event) {
@@ -1105,22 +1165,10 @@ BarWidget {
           }
 
           Caption {
-            visible: !root.drawer && !root.hasFavorites
-            width: parent.width
-            text: root.pinnedIds.length || Layout.withoutSuite(root.widgetPins).length ? catalog.t("offlineFavorites") : catalog.t("emptyFavorites")
-            wrapMode: Text.WordWrap
-          }
-          Caption {
-            visible: root.drawer && !root.showTrayApps
+            visible: root.drawer && root.filterOpen && !root.showTrayApps
             width: parent.width
             text: catalog.t("appsHiddenBySwitch")
             opacity: 0.65
-            wrapMode: Text.WordWrap
-          }
-          Caption {
-            visible: root.drawer && root.showTrayApps && !root.visibleEntries.length
-            width: parent.width
-            text: catalog.t("emptyApps")
             wrapMode: Text.WordWrap
           }
           Caption {
@@ -1130,71 +1178,59 @@ BarWidget {
             opacity: 0.65
             wrapMode: Text.WordWrap
           }
+        }
 
-          AppGrid {
-            id: appGrid
-            visible: root.drawer
-              ? (root.showTrayApps && (root.visibleEntries.length > 0 || (!root.filteringApps && root.layoutGroups.some(g => g.shown))))
-              : root.favoriteEntries.length > 0
-            width: parent.width
-            groups: root.drawer ? root.displayedLayoutGroups : root.favoriteGroups
-            appMap: root.appMap
-            pins: root.pinnedIds
-            placementFor: root.placementFor
-            favoriteAccent: root.pocketAccent
-            barAccent: root.onBarAccent
-            strings: catalog
-            nameFor: root.appName
-            iconFor: root.appIcon
-            iconAllowsFile: root.appIconAllowsFile
-            opensMenuFor: root.opensMenuFor
-            foreground: root.foreground
-            editable: root.drawer && !root.filteringApps
-            monochromeIcons: root.monochromeIcons
-            focusedId: root.focusedAppId
-            keyboardActive: root.drawer && root.appKeyboardActive
-            ghostLayer: dragLayer
-            flickable: body
-            onMenuRequested: (app, anchor, mouse) => root.appMenu(app, anchor, mouse)
-            onTogglePin: id => root.cycleAppPlacement(id)
-            onMoved: (id, group, index) => root.saveLayout(Layout.moveItem(root.layoutGroups, id, group, index))
-            onRenamed: (group, name) => root.saveLayout(Layout.renameGroup(root.layoutGroups, group, name))
-            onShifted: (group, delta) => {
-              var next = Layout.shiftGroup(root.layoutGroups, group, delta)
-              if (next) root.saveLayout(next)
-            }
-            onRemoved: group => {
-              var next = Layout.removeGroup(root.layoutGroups, group)
-              if (next) root.saveLayout(next)
-            }
-          }
+        Flickable {
+          id: body
+          // Must stay visible=true while shelf is hosted inside it: Bar.qml's
+          // ModuleList tears down all ModuleSlots if effective visible is false.
+          anchors.top: mainChrome.bottom
+          anchors.topMargin: Style.space(6)
+          anchors.left: parent.left
+          anchors.leftMargin: root.mainPad
+          anchors.right: parent.right
+          anchors.rightMargin: root.mainPad
+          anchors.bottom: parent.bottom
+          anchors.bottomMargin: root.mainPad
+          contentWidth: width
+          contentHeight: column.implicitHeight
+          boundsBehavior: Flickable.StopAtBounds
+          interactive: contentHeight > height
+          clip: true
+          Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+          WheelScroll { flickable: body; enabled: body.interactive }
 
-          SectionBar {
-            visible: root.drawer
-            iconGlyph: "\u{F1355}"
-            iconTip: catalog.t("widgets")
-            addTip: catalog.t("newWidgetGroup")
-            onAddClicked: root.addWidgetGroup()
-          }
-          Caption {
-            visible: root.drawer && !shelf.height
-            width: parent.width
-            text: catalog.t("emptyWidgets")
-            wrapMode: Text.WordWrap
-          }
-          Flickable {
-            id: widgetFlick
-            // Must stay visible=true while shelf is hosted inside it: Bar.qml's
-            // ModuleList tears down all ModuleSlots if effective visible is false.
-            width: parent.width
-            height: shelf.height + (contentWidth > width ? Style.space(12) : 0)
-            contentWidth: shelf.width
-            contentHeight: shelf.height
-            interactive: contentWidth > width
-            boundsBehavior: Flickable.StopAtBounds
-            clip: true
-            Controls.ScrollBar.horizontal: Controls.ScrollBar { policy: parent.contentWidth > parent.width ? Controls.ScrollBar.AlwaysOn : Controls.ScrollBar.AlwaysOff }
-            Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+          Column {
+            id: column
+            width: body.width - (body.interactive ? Style.space(8) : 0)
+            spacing: Style.space(6)
+
+            Caption {
+              visible: !root.drawer && !root.hasFavorites
+              width: parent.width
+              text: root.pinnedIds.length || Layout.withoutSuite(root.widgetPins).length ? catalog.t("offlineFavorites") : catalog.t("emptyFavorites")
+              wrapMode: Text.WordWrap
+            }
+            Caption {
+              visible: root.drawer && !shelf.height
+              width: parent.width
+              text: catalog.t("emptyWidgets")
+              wrapMode: Text.WordWrap
+            }
+            Flickable {
+              id: widgetFlick
+              // Must stay visible=true while shelf is hosted inside it: Bar.qml's
+              // ModuleList tears down all ModuleSlots if effective visible is false.
+              width: parent.width
+              height: shelf.height + (contentWidth > width ? Style.space(12) : 0)
+              contentWidth: shelf.width
+              contentHeight: shelf.height
+              interactive: contentWidth > width
+              boundsBehavior: Flickable.StopAtBounds
+              clip: true
+              Controls.ScrollBar.horizontal: Controls.ScrollBar { policy: parent.contentWidth > parent.width ? Controls.ScrollBar.AlwaysOn : Controls.ScrollBar.AlwaysOff }
+              Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+            }
           }
         }
       }
@@ -1856,8 +1892,7 @@ BarWidget {
     var model = submenuDepth > 0
       ? submenuStack[submenuDepth - 1].opener.children
       : trayMenuOpener.children
-    var values = model && model.values ? Layout.asList(model.values) : []
-    return values.length > Layout.MAX_MENU_ITEMS ? values.slice(0, Layout.MAX_MENU_ITEMS) : values
+    return model && model.values ? Layout.asList(model.values, Layout.MAX_MENU_ITEMS) : []
   }
 
   // Changing level rebuilds the row delegates synchronously; ignore clicks for

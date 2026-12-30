@@ -92,19 +92,28 @@ Item {
 
     function schedule() {
       if (root.symbolic) {
+        if (probed) unloadImage(probed)
         probed = ""
         root.autoMono = false
         return
       }
       var src = String(image.source || "")
-      if (!available || !src || src === probed) return
+      if (!src) {
+        if (probed) unloadImage(probed)
+        probed = ""
+        root.autoMono = false
+        return
+      }
+      if (!available || src === probed) return
+      if (probed) unloadImage(probed)
       probed = src
       if (isImageLoaded(src)) requestPaint()
       else loadImage(src)
     }
 
     onAvailableChanged: schedule()
-    onImageLoaded: requestPaint()
+    onImageLoaded: if (probed && isImageLoaded(probed)) requestPaint()
+    Component.onDestruction: if (probed) unloadImage(probed)
     onPaint: {
       var src = probed
       if (!src || !isImageLoaded(src)) return

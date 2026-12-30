@@ -2,10 +2,13 @@
 
 Pocket Tray has no build step. Edit the QML and JavaScript, copy the folder into Omarchy's plugin directory, and reload.
 
-## Try a change
+## Try a change (local development)
+
+Back up the installed folder first, then sync runtime files (excluding docs, tests and git metadata):
 
 ```bash
-rsync -a --delete --exclude .git --exclude docs --exclude test ./ ~/.config/omarchy/plugins/lucievol.pocket-tray/
+mkdir -p ~/.local/share/pocket-backups && cp -a ~/.config/omarchy/plugins/lucievol.pocket-tray ~/.local/share/pocket-backups/lucievol.pocket-tray.bak-$(date +%Y%m%d-%H%M%S)
+rsync -a --delete --exclude .git --exclude docs --exclude test --exclude '*.md' --exclude preview.png --exclude preview.gif ./ ~/.config/omarchy/plugins/lucievol.pocket-tray/
 omarchy plugin validate ~/.config/omarchy/plugins/lucievol.pocket-tray
 omarchy restart shell
 ```
@@ -26,7 +29,7 @@ Omarchy's validator rejects symlinks, so copy the files rather than linking the 
 for t in test/*.test.js; do node "$t"; done
 ```
 
-The tests cover `TrayLayout.js`: entry building and deduplication, ID normalization, category guessing, app placements, filtering, grid cursor movement, every layout edit, and the steady-width rules (rounding, spikes, holds, mode-change shrink, floors and caps). `edge-tabs.test.js` covers the Pocket apps' tabs, and that saved layouts keep them. `accent-ink.test.js` covers the accent colors.
+The tests cover `TrayLayout.js`: entry building and deduplication, ID normalization, category guessing, app placements, filtering, grid cursor movement, every layout edit, sparse 2D grid helpers (`spanForWidth`, `groupBounds`, `dragBounds`, `nearestFreeCell`, `firstFreeCell`, `resolveSpans`, `moveItemToCell`, `moveSparseCursor`), span-aware legacy migration, deterministic multi-instance widget IDs (`assignWidgetIds`), independent Favorites layouts, and the steady-width rules (rounding, spikes, holds, mode-change shrink, floors and caps). `edge-tabs.test.js` covers the Pocket apps' tabs, and that saved layouts keep them. `accent-ink.test.js` covers the accent colors.
 
 Keep new logic in `TrayLayout.js` where you can, so it stays testable outside Quickshell.
 
@@ -49,6 +52,9 @@ Check on a real bar as well:
 - With the Pocket icon near the left edge of the screen, the tabs are on the card's right.
 - On a light and a dark theme, blue and green stars are both easy to tell apart.
 - Dragging apps and widgets between groups, renaming and removing groups.
+- Sparse freeform widget placement (leaving gaps, isolating icons), dragging onto the `+1` expansion ring, and auto-sizing popup growth/shrink on both axes.
+- Independent Favorites rearranging (separate app rail order and sparse widget grid, hidden headers/stars, and hover-close staying paused during active drags).
+- The recessed icon-only vertical app rail nested flush beside `EdgeTabs` and flipping sides when `EdgeTabs` moves to the right.
 - A transparent bar over a bright and a dark wallpaper (widget re-inking).
 - Pocket HiFi and Pocket TV popouts opened from inside the tray stay anchored.
 - A multi-monitor setup: clicks on the other monitor still close the tray.
@@ -56,17 +62,18 @@ Check on a real bar as well:
 ## Conventions
 
 - Every text element showing app or widget text uses `textFormat: Text.PlainText`.
-- Animations use `Style.duration(ms)` and `Style.easeOut`.
+- Animations use `Style.duration(ms)` and `Style.easeOut` (or `Easing.OutCubic` for simple fades/brightness transitions).
 - Bind to Quickshell services. Don't poll.
 - New strings go in `i18n/en.json`. There are no other languages yet.
 
 ## Before a release
 
 - [ ] All of `test/*.test.js` pass
-- [ ] `omarchy plugin validate` passes on the installed copy
+- [ ] `omarchy plugin validate` and Qt 6 `qmllint` (`/usr/lib/qt6/bin/qmllint --bare -s *.qml`) pass
+- [ ] Root `preview.png`, `LICENSE`, `NOTICE.md`, and `manifest.json` are current
 - [ ] Real-bar checks above done
 - [ ] Version bumped in `manifest.json`
 
-## Housekeeping
+## Licensing
 
-As of December 2026 this repository has no `LICENSE`. It is worth adding before publishing, to match Pocket HiFi and Pocket TV.
+Pocket Tray is licensed under the MIT License (`LICENSE`), with attribution to Omarchy's built-in `omarchy.tray` in `NOTICE.md`.

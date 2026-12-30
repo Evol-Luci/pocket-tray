@@ -25,7 +25,25 @@ const saved = [{ cat: -1, name: "Fun", items: ["a", HIFI, TV, "b", CAM] }, { cat
 const infos = ["a", "b", "c"].map(id => ({ id, name: id, cat: 0 }))
 const groups = L.effective(infos, saved, { 0: "" }, [0])
 assert.deepStrictEqual(groups[0].items, ["a", "b"])
-assert.deepStrictEqual(L.serialize(groups), [{ cat: -1, name: "Fun", items: ["a", HIFI, TV, "b", CAM] }, { cat: 0, items: ["c"] }])
+assert.deepStrictEqual(L.serialize(groups), [
+  {
+    cat: -1,
+    name: "Fun",
+    items: ["a", HIFI, TV, "b", CAM],
+    cells: [
+      { id: "a", row: 0, col: 0 },
+      { id: HIFI, row: 0, col: 1 },
+      { id: TV, row: 0, col: 2 },
+      { id: "b", row: 0, col: 3 },
+      { id: CAM, row: 1, col: 0 }
+    ]
+  },
+  {
+    cat: 0,
+    items: ["c"],
+    cells: [{ id: "c", row: 0, col: 0 }]
+  }
+])
 const moved = L.moveItem(groups, "c", 0, 1)
 for (const id of [HIFI, TV, CAM]) assert.ok(moved[0].items.includes(id))
 
@@ -113,6 +131,21 @@ for (const v of [-1, NaN, Infinity, undefined, "x"]) assert.strictEqual(L.format
 // Artwork addresses come from the player: only web and local pictures.
 assert.strictEqual(L.safeArtUrl("https://i.ytimg.com/vi/x/hq.jpg"), "https://i.ytimg.com/vi/x/hq.jpg")
 assert.strictEqual(L.safeArtUrl("file:///tmp/a.png"), "file:///tmp/a.png")
-for (const v of ["http://x/a.png", "qrc:/a", "image://icon/x", "javascript:1", "data:image/svg+xml,<svg/>", "", null, "https://x/" + "a".repeat(3000)])
-  assert.strictEqual(L.safeArtUrl(v), "")
+for (const v of [
+  "http://x/a.png",
+  "qrc:/a",
+  "image://icon/x",
+  "javascript:1",
+  "data:image/svg+xml,<svg/>",
+  "",
+  null,
+  "https://x/" + "a".repeat(3000),
+  "https://user:pass@example.com/a.png",
+  "file:///tmp/../etc/passwd",
+  "file:///tmp/a.png?x=1",
+  "file:///tmp/a.png#frag",
+  "https://example.com/a b.png",
+  "https:///nohost"
+])
+  assert.strictEqual(L.safeArtUrl(v), "", "should reject " + String(v))
 console.log("edge tabs: all pass")

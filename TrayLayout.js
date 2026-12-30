@@ -12,11 +12,12 @@
 // Stored form (settings.layout), an ordered array of groups:
 //   { cat: <tray category 0-3, or -1 for a user-created group>,
 //     name: <string, present only once the user has set it; "" is a divider>,
-//     items: [app key, ...] }
+//     items: [app key, ...],
+//     cells: [{ id: app key, row: <int>, col: <int> }, ...] }
 //
 // Effective form (what the UI draws) resolves default labels, keeps the full
-// ordered key list in `allItems` (so offline apps keep their exact slot), and
-// exposes only currently running apps in `items`.
+// ordered key/cell lists in `allItems` / `allCells` (so offline apps keep their
+// exact slot), and exposes only currently running apps in `items` / `cells`.
 
 var CAT_HARDWARE = 0
 var CAT_SYSTEM = 1
@@ -25,10 +26,18 @@ var CAT_COMMS = 3
 var DEFAULT_ORDER = [CAT_APPS, CAT_COMMS, CAT_SYSTEM, CAT_HARDWARE]
 
 var MAX_TRAY_ITEMS = 64
+var MAX_RAW_SCAN = MAX_TRAY_ITEMS * 8
+var MAX_LAYOUT_GROUPS = 32
+var MAX_LAYOUT_ITEMS = 256
+var MAX_WIDGET_COLS = 12
+var MAX_WIDGET_ROWS = 12
+var MAX_GRID_COLS = 16
+var MAX_GRID_ROWS = 16
 var MAX_MENU_ITEMS = 200
 var MAX_MENU_DEPTH = 8
 var MAX_LABEL_CHARS = 256
 var MAX_TOOLTIP_CHARS = 512
+var MAX_ID_CHARS = 128
 
 var BAR_SECTIONS = ["left", "centerBegin", "center", "centerEnd", "right", "tray"]
 var WIDGETS_FOR_TRAY_ITEMS = [
@@ -42,11 +51,14 @@ var HARDWARE_RE = /\b(blueman|bluetooth|battery|power|solaar|piper|openrgb|razer
 
 // QML can hand a settings array across property boundaries as a variant-list
 // proxy where Array.isArray() is false even though `.length` and indexing work.
-function asList(value) {
-  if (Array.isArray(value)) return value.slice()
+function asList(value, limit) {
+  var hasLimit = typeof limit === "number" && isFinite(limit) && limit > 0
+  var cap = hasLimit ? Math.floor(limit) : -1
+  if (Array.isArray(value)) return hasLimit ? value.slice(0, cap) : value.slice()
   if (value && typeof value === "object" && typeof value.length === "number") {
+    var end = hasLimit ? Math.min(value.length, cap) : value.length
     var out = []
-    for (var i = 0; i < value.length; i++) out.push(value[i])
+    for (var i = 0; i < end; i++) out.push(value[i])
     return out
   }
   return []
@@ -74,10 +86,10 @@ function safeTooltip(value) {
 }
 
 // App-supplied icon sources (D-Bus tray & menu icons) are accepted only from
-// Quickshell's own in-process image providers (image://icon, image://qspixmap).
+// Quickshell's own in-process image providers (image://icon/, image://qspixmap/).
 function safeAppIconSource(src) {
   var s = String(src === undefined || src === null ? "" : src)
-  return s.indexOf("image://") === 0 ? s : ""
+  return /^image:\/\/(?:icon|qspixmap)\//.test(s) ? s : ""
 }
 
 function _lower(value) {
@@ -129,6 +141,7 @@ function ownedByOmarchy(item, layout) {
 function normalizeRawId(rawId) {
   var raw = String(rawId || "").trim()
   if (!raw) return ""
+  if (raw.length > MAX_ID_CHARS) raw = raw.slice(0, MAX_ID_CHARS)
   if (raw.indexOf("wine-") === 0) return raw
   var stripped = raw.replace(/[_-]?\d+$/, "")
   return stripped !== "" ? stripped : raw
@@ -149,12 +162,13 @@ function trayKeyFor(rawId, used) {
 // Builds the single canonical, capped list of reporting tray items with stable
 // deduplicated keys. `passiveStatus` is Status.Passive (typically 0).
 function buildTrayEntries(rawItems, layout, passiveStatus) {
-  var list = asList(rawItems)
+  if (!rawItems || typeof rawItems !== "object" || typeof rawItems.length !== "number") return []
   var passive = passiveStatus === undefined ? 0 : passiveStatus
+  var len = Math.min(rawItems.length, MAX_RAW_SCAN)
   var used = {}
   var out = []
-  for (var i = 0; i < list.length && out.length < MAX_TRAY_ITEMS; i++) {
-    var item = list[i]
+  for (var i = 0; i < len && out.length < MAX_TRAY_ITEMS; i++) {
+    var item = rawItems[i]
     if (!item || item.status === passive) continue
     if (ownedByOmarchy(item, layout)) continue
     var rawId = String(item.id || "")
@@ -278,6 +292,95 @@ function moveGridCursor(index, dx, dy, cols, count) {
   return cur
 }
 
+// 2D keyboard navigation across visually grouped rows of `cols` columns each.
+function moveGroupedCursor(groups, index, dx, dy, cols) {
+  var c = Math.max(1, Math.floor(Number(cols)) || 1)
+  var rows = []
+  var total = 0
+  var list = asList(groups)
+  for (var g = 0; g < list.length; g++) {
+    var group = list[g]
+    var items = asList(group && group.items)
+    if (items.length <= 0) continue
+    for (var offset = 0; offset < items.length; offset += c) {
+      var row = []
+      var end = Math.min(items.length, offset + c)
+      for (var k = offset; k < end; k++) {
+        row.push(total++)
+      }
+      rows.push(row)
+    }
+  }
+  if (total <= 0) return -1
+  var cur = index < 0 ? 0 : Math.min(index, total - 1)
+  if (dx !== 0) {
+    return ((cur + dx) % total + total) % total
+  }
+  if (dy !== 0) {
+    var rowIdx = 0
+    var colIdx = 0
+    var found = false
+    for (var r = 0; r < rows.length && !found; r++) {
+      var col = rows[r].indexOf(cur)
+      if (col >= 0) {
+        rowIdx = r
+        colIdx = col
+        found = true
+      }
+    }
+    var targetRow = ((rowIdx + dy) % rows.length + rows.length) % rows.length
+    var dest = rows[targetRow]
+    return dest[Math.min(colIdx, dest.length - 1)]
+  }
+  return cur
+}
+
+// Assigns deterministic, parent-independent widget IDs for duplicate-safe
+// hosting across grid, limbo, and barHost containers.
+function assignWidgetIds(slots) {
+  var list = asList(slots)
+  var seen = {}
+  var byMod = {}
+  var mods = []
+  for (var i = 0; i < list.length; i++) {
+    var s = list[i]
+    if (!s || typeof s !== "object") continue
+    var wk = String(s.widgetKey || "")
+    var modRaw = String(s.moduleName || wk || "")
+    if (!wk || !modRaw) continue
+    if (Object.prototype.hasOwnProperty.call(seen, wk)) continue
+    var mod = modRaw.trim().slice(0, MAX_ID_CHARS)
+    if (!mod) continue
+    seen[wk] = true
+    if (!Object.prototype.hasOwnProperty.call(byMod, mod)) {
+      byMod[mod] = []
+      mods.push(mod)
+    }
+    byMod[mod].push(wk)
+  }
+  var out = {}
+  var serialRe = /#(\d+)$/
+  for (var m = 0; m < mods.length; m++) {
+    var modKey = mods[m]
+    var keys = byMod[modKey]
+    keys.sort(function(a, b) {
+      var ma = serialRe.exec(a)
+      var mb = serialRe.exec(b)
+      if (ma && mb) {
+        var diff = Number(ma[1]) - Number(mb[1])
+        if (diff !== 0) return diff
+      }
+      return a < b ? -1 : (a > b ? 1 : 0)
+    })
+    for (var j = 0; j < keys.length; j++) {
+      out[keys[j]] = j === 0
+        ? { id: modKey, dupIndex: 0 }
+        : { id: modKey + "#" + (j + 1), dupIndex: j + 1 }
+    }
+  }
+  return out
+}
+
 // Infers a sensible default bucket when an app reports generic ApplicationStatus.
 function inferCategory(rawCat, id, name) {
   var cat = typeof rawCat === "number" && rawCat >= 0 && rawCat <= 3 ? rawCat : CAT_APPS
@@ -289,16 +392,378 @@ function inferCategory(rawCat, id, name) {
   return CAT_APPS
 }
 
-function effective(apps, stored, defaultNames, defaultOrder) {
+// Sparse 2D grid helpers -------------------------------------------------
+
+function _clampInt(value, minVal, maxVal) {
+  var n = Number(value)
+  if (!isFinite(n)) return minVal
+  var i = Math.floor(n)
+  if (i < minVal) return minVal
+  if (i > maxVal) return maxVal
+  return i
+}
+
+function _cmpCell(a, b) {
+  if (a.row !== b.row) return a.row - b.row
+  if (a.col !== b.col) return a.col - b.col
+  return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0)
+}
+
+function _spanOf(id, spansById, maxCols) {
+  if (!spansById || typeof spansById !== "object") return 1
+  var raw = Number(spansById[id])
+  var s = isFinite(raw) && raw > 0 ? Math.floor(raw) : 1
+  if (maxCols > 0) s = Math.min(s, maxCols)
+  return Math.max(1, s)
+}
+
+function _spanFree(occ, row, col, span, maxCols, maxRows) {
+  if (row < 0 || row >= maxRows) return false
+  if (col < 0 || col + span > maxCols) return false
+  for (var c = col; c < col + span; c++) {
+    if (occ && occ[row + "," + c]) return false
+  }
+  return true
+}
+
+function _occSet(occ, row, col, span, val) {
+  for (var c = col; c < col + span; c++) {
+    var k = row + "," + c
+    if (val) occ[k] = val
+    else delete occ[k]
+  }
+}
+
+function _buildOcc(cells, spansById, excludeId, maxCols) {
+  var occ = {}
+  var list = asList(cells)
+  for (var i = 0; i < list.length; i++) {
+    var cell = list[i]
+    if (!cell || typeof cell !== "object") continue
+    if (excludeId !== undefined && cell.id === excludeId) continue
+    var sp = _spanOf(cell.id, spansById, maxCols)
+    _occSet(occ, cell.row, cell.col, sp, cell.id || true)
+  }
+  return occ
+}
+
+function _denseCells(ids, cols) {
+  var c = cols > 0 ? Math.floor(cols) : 4
+  var list = asList(ids)
+  var out = []
+  for (var i = 0; i < list.length; i++) {
+    out.push({ id: list[i], row: Math.floor(i / c), col: i % c })
+  }
+  return out
+}
+
+function _groupAllCells(group, legacyCols) {
+  if (group && group.allCells && typeof group.allCells === "object" && typeof group.allCells.length === "number") {
+    return asList(group.allCells).map(function(c) {
+      return {
+        id: String(c.id),
+        row: Math.max(0, Math.floor(Number(c.row) || 0)),
+        col: Math.max(0, Math.floor(Number(c.col) || 0))
+      }
+    })
+  }
+  return _denseCells(group && (group.allItems || group.items), legacyCols || 4)
+}
+
+function spanForWidth(steadyW, baseCellW, gap, padRight, maxCols) {
+  if (!(steadyW > 0)) return 1
+  var mc = maxCols > 0 ? Math.floor(maxCols) : MAX_WIDGET_COLS
+  var g = gap || 0
+  var p = padRight || 0
+  var cw = Math.max(1, baseCellW)
+  return Math.max(1, Math.min(mc, Math.ceil((steadyW + p + g) / (cw + g))))
+}
+
+function groupBounds(cells, spansById) {
+  var list = asList(cells)
+  if (!list.length) return { rows: 0, cols: 0 }
+  var maxRow = -1
+  var maxEndCol = -1
+  for (var i = 0; i < list.length; i++) {
+    var c = list[i]
+    if (!c || typeof c !== "object") continue
+    var r = Math.max(0, Math.floor(Number(c.row) || 0))
+    var col = Math.max(0, Math.floor(Number(c.col) || 0))
+    var span = _spanOf(c.id, spansById, 0)
+    if (r > maxRow) maxRow = r
+    var endCol = col + span - 1
+    if (endCol > maxEndCol) maxEndCol = endCol
+  }
+  if (maxRow < 0) return { rows: 0, cols: 0 }
+  return { rows: maxRow + 1, cols: maxEndCol + 1 }
+}
+
+function dragBounds(activeCols, activeRows, maxCols, maxRows) {
+  var mc = maxCols > 0 ? Math.floor(maxCols) : MAX_WIDGET_COLS
+  var mr = maxRows > 0 ? Math.floor(maxRows) : MAX_WIDGET_ROWS
+  var ac = Math.max(0, Math.floor(Number(activeCols) || 0))
+  var ar = Math.max(0, Math.floor(Number(activeRows) || 0))
+  return {
+    cols: Math.min(mc, Math.max(1, ac) + 1),
+    rows: Math.min(mr, Math.max(1, ar) + 1),
+    canExpandRight: ac < mc,
+    canExpandBottom: ar < mr
+  }
+}
+
+function nearestFreeCell(occ, startRow, startCol, span, maxCols, maxRows) {
+  var mc = maxCols > 0 ? Math.floor(maxCols) : MAX_GRID_COLS
+  var mr = maxRows > 0 ? Math.floor(maxRows) : MAX_GRID_ROWS
+  var sp = span > 0 ? Math.floor(span) : 1
+  if (sp > mc || mr <= 0 || mc <= 0) return null
+  var sr = _clampInt(startRow, 0, mr - 1)
+  var sc = _clampInt(startCol, 0, mc - sp)
+  var map = occ && typeof occ === "object" ? occ : {}
+
+  // 1) Same row: 0, +1, -1, +2, -2, ...
+  if (_spanFree(map, sr, sc, sp, mc, mr)) return { row: sr, col: sc }
+  for (var d = 1; d < mc; d++) {
+    if (_spanFree(map, sr, sc + d, sp, mc, mr)) return { row: sr, col: sc + d }
+    if (_spanFree(map, sr, sc - d, sp, mc, mr)) return { row: sr, col: sc - d }
+  }
+
+  // 2) Increasing Manhattan radius, down before up, rightward before leftward.
+  var maxR = mr + mc
+  for (var r = 1; r <= maxR; r++) {
+    var topAbsDr = Math.min(r, mr)
+    for (var absDr = 1; absDr <= topAbsDr; absDr++) {
+      var absDc = r - absDr
+      var drs = [absDr, -absDr]
+      for (var i = 0; i < 2; i++) {
+        var row = sr + drs[i]
+        if (row < 0 || row >= mr) continue
+        if (absDc === 0) {
+          if (_spanFree(map, row, sc, sp, mc, mr)) return { row: row, col: sc }
+        } else {
+          if (_spanFree(map, row, sc + absDc, sp, mc, mr)) return { row: row, col: sc + absDc }
+          if (_spanFree(map, row, sc - absDc, sp, mc, mr)) return { row: row, col: sc - absDc }
+        }
+      }
+    }
+  }
+  return null
+}
+
+function firstFreeCell(cells, span, opts) {
+  var o = asObject(opts)
+  var legacyCols = o.legacyCols > 0 ? Math.floor(o.legacyCols) : 4
+  var mc = o.maxCols > 0 ? Math.floor(o.maxCols) : MAX_GRID_COLS
+  var mr = o.maxRows > 0 ? Math.floor(o.maxRows) : MAX_GRID_ROWS
+  var sp = span > 0 ? Math.min(mc, Math.floor(span)) : 1
+  var spans = o.spans && typeof o.spans === "object" ? o.spans : null
+  var list = asList(cells)
+  var occ = _buildOcc(list, spans, undefined, mc)
+  var bounds = groupBounds(list, spans)
+  var activeCols = o.activeCols > 0 ? Math.floor(o.activeCols) : bounds.cols
+  var prefCols = Math.min(mc, Math.max(activeCols, legacyCols, sp))
+
+  var scanRows = Math.min(mr, Math.max(bounds.rows, 1))
+  for (var r = 0; r < scanRows; r++) {
+    for (var c = 0; c <= prefCols - sp; c++) {
+      if (_spanFree(occ, r, c, sp, mc, mr)) return { row: r, col: c }
+    }
+  }
+  if (bounds.rows < mr) {
+    for (var c2 = 0; c2 <= prefCols - sp; c2++) {
+      if (_spanFree(occ, bounds.rows, c2, sp, mc, mr)) return { row: bounds.rows, col: c2 }
+    }
+  }
+  for (var r3 = 0; r3 < mr; r3++) {
+    for (var c3 = 0; c3 <= mc - sp; c3++) {
+      if (_spanFree(occ, r3, c3, sp, mc, mr)) return { row: r3, col: c3 }
+    }
+  }
+  return null
+}
+
+function resolveSpans(cells, spansById, maxCols, maxRows) {
+  var mc = maxCols > 0 ? Math.floor(maxCols) : MAX_GRID_COLS
+  var mr = maxRows > 0 ? Math.floor(maxRows) : MAX_GRID_ROWS
+  var sorted = asList(cells).filter(function(c) {
+    return c && typeof c === "object" && typeof c.id === "string" && c.id !== ""
+  }).map(function(c) {
+    return {
+      id: c.id,
+      row: _clampInt(c.row, 0, mr - 1),
+      col: _clampInt(c.col, 0, mc - 1)
+    }
+  })
+  sorted.sort(_cmpCell)
+
+  var occ = {}
+  var out = []
+  for (var i = 0; i < sorted.length; i++) {
+    var cell = sorted[i]
+    var sp = _spanOf(cell.id, spansById, mc)
+    var targetRow = _clampInt(cell.row, 0, mr - 1)
+    var targetCol = _clampInt(cell.col, 0, Math.max(0, mc - sp))
+    var placed = _spanFree(occ, targetRow, targetCol, sp, mc, mr)
+      ? { row: targetRow, col: targetCol }
+      : nearestFreeCell(occ, targetRow, targetCol, sp, mc, mr)
+    if (!placed) continue
+    _occSet(occ, placed.row, placed.col, sp, cell.id)
+    out.push({ id: cell.id, row: placed.row, col: placed.col, span: sp })
+  }
+  return out
+}
+
+function _crossAxisDist(a, b) {
+  if (a.col <= b.endCol && b.col <= a.endCol) return 0
+  return a.endCol < b.col ? (b.col - a.endCol) : (a.col - b.endCol)
+}
+
+function moveSparseCursor(groups, currentId, dx, dy, spansById) {
+  var list = asList(groups)
+  var items = []
+  var rowBase = 0
+
+  for (var g = 0; g < list.length; g++) {
+    var group = list[g]
+    if (!group || typeof group !== "object") continue
+    if (group.shown === false) continue
+
+    var hasCells = group.cells && typeof group.cells === "object" && typeof group.cells.length === "number"
+    var hasItems = group.items && typeof group.items === "object" && typeof group.items.length === "number"
+    var rawCells
+    if (hasCells) {
+      rawCells = asList(group.cells)
+    } else if (group.allCells && typeof group.allCells === "object" && typeof group.allCells.length === "number") {
+      var onlineMap = {}
+      if (hasItems) {
+        var gi = asList(group.items)
+        for (var oi = 0; oi < gi.length; oi++) onlineMap[gi[oi]] = true
+      }
+      rawCells = asList(group.allCells).filter(function(c) {
+        return c && (!hasItems || onlineMap[c.id])
+      })
+    } else {
+      rawCells = _denseCells(group.items, 4)
+    }
+
+    var groupCells = []
+    for (var i = 0; i < rawCells.length; i++) {
+      var c = rawCells[i]
+      if (!c || typeof c !== "object" || typeof c.id !== "string" || !c.id) continue
+      groupCells.push({
+        id: c.id,
+        row: Math.max(0, Math.floor(Number(c.row) || 0)),
+        col: Math.max(0, Math.floor(Number(c.col) || 0))
+      })
+    }
+    if (!groupCells.length) continue
+    groupCells.sort(_cmpCell)
+
+    var maxRow = -1
+    for (var j = 0; j < groupCells.length; j++) {
+      var gc = groupCells[j]
+      var sp = _spanOf(gc.id, spansById, MAX_GRID_COLS)
+      if (gc.row > maxRow) maxRow = gc.row
+      items.push({
+        id: gc.id,
+        globalRow: rowBase + gc.row,
+        col: gc.col,
+        span: sp,
+        endCol: gc.col + sp - 1
+      })
+    }
+    rowBase += maxRow + 1
+  }
+
+  if (!items.length) return ""
+  var curIdx = -1
+  for (var k = 0; k < items.length; k++) {
+    if (items[k].id === currentId) { curIdx = k; break }
+  }
+  if (curIdx < 0) return items[0].id
+  var cur = items[curIdx]
+
+  if (dx > 0) {
+    var rightBest = null
+    for (var r1 = 0; r1 < items.length; r1++) {
+      var cr = items[r1]
+      if (cr.globalRow === cur.globalRow && cr.col > cur.col) {
+        if (!rightBest || cr.col < rightBest.col) rightBest = cr
+      }
+    }
+    return rightBest ? rightBest.id : items[(curIdx + 1) % items.length].id
+  }
+  if (dx < 0) {
+    var leftBest = null
+    for (var l1 = 0; l1 < items.length; l1++) {
+      var cl = items[l1]
+      if (cl.globalRow === cur.globalRow && cl.col < cur.col) {
+        if (!leftBest || cl.col > leftBest.col) leftBest = cl
+      }
+    }
+    return leftBest ? leftBest.id : items[(curIdx - 1 + items.length) % items.length].id
+  }
+  if (dy > 0 || dy < 0) {
+    var dir = dy > 0 ? 1 : -1
+    var best = null
+    var bestScore = Infinity
+    var bestDr = Infinity
+    var bestColDiff = Infinity
+    var minRow = items[0].globalRow
+    var maxRowAll = items[items.length - 1].globalRow
+
+    for (var m = 0; m < items.length; m++) {
+      var cand = items[m]
+      var dRow = (cand.globalRow - cur.globalRow) * dir
+      if (dRow <= 0) continue
+      var score = dRow * 1.0 + _crossAxisDist(cur, cand) * 2.5
+      var colDiff = Math.abs(cand.col - cur.col)
+      if (score < bestScore
+        || (score === bestScore && dRow < bestDr)
+        || (score === bestScore && dRow === bestDr && colDiff < bestColDiff)
+        || (score === bestScore && dRow === bestDr && colDiff === bestColDiff && cand.col < best.col)) {
+        best = cand
+        bestScore = score
+        bestDr = dRow
+        bestColDiff = colDiff
+      }
+    }
+    if (best) return best.id
+
+    // Wrap to top (for dy > 0) or bottom (for dy < 0).
+    var wrapRow = dir > 0 ? minRow : maxRowAll
+    var wrapBest = null
+    var wrapDist = Infinity
+    for (var w = 0; w < items.length; w++) {
+      var wc = items[w]
+      if (wc.globalRow !== wrapRow) continue
+      var wd = _crossAxisDist(cur, wc)
+      if (wd < wrapDist || (wd === wrapDist && wc.col < wrapBest.col)) {
+        wrapBest = wc
+        wrapDist = wd
+      }
+    }
+    return wrapBest ? wrapBest.id : cur.id
+  }
+  return cur.id
+}
+
+function effective(apps, stored, defaultNames, defaultOrder, opts) {
+  var o = asObject(opts)
+  var legacyCols = o.legacyCols > 0 ? Math.floor(o.legacyCols) : 4
+  var maxCols = o.maxCols > 0 ? Math.floor(o.maxCols) : MAX_GRID_COLS
+  var maxRows = o.maxRows > 0 ? Math.floor(o.maxRows) : MAX_GRID_ROWS
+  var spans = o.spans && typeof o.spans === "object" ? o.spans : null
+
   var appList = asList(apps)
   var order = asList(defaultOrder)
   if (!order.length) order = DEFAULT_ORDER
   var byId = {}
   appList.forEach(function(app) { byId[app.id] = app })
+  var offlineBudget = Math.max(0, MAX_LAYOUT_ITEMS - Object.keys(byId).length)
 
   var groups = []
   var placed = {}
-  var source = asList(stored)
+  var source = asList(stored, MAX_LAYOUT_GROUPS)
   var customized = false
 
   source.forEach(function(entry) {
@@ -307,21 +772,95 @@ function effective(apps, stored, defaultNames, defaultOrder) {
     var group = {
       cat: typeof entry.cat === "number" ? entry.cat : -1,
       name: typeof entry.name === "string" ? entry.name : undefined,
+      allCells: [],
+      cells: [],
       allItems: [],
       items: []
     }
-    asList(entry.items).forEach(function(id) {
-      if (typeof id !== "string" || placed[id]) return
+    var occ = {}
+    var placeStored = function(rawId, rawRow, rawCol) {
+      if (typeof rawId !== "string") return
+      var id = rawId.trim()
+      if (!id) return
+      if (id.length > MAX_ID_CHARS) id = id.slice(0, MAX_ID_CHARS)
+      if (Object.prototype.hasOwnProperty.call(placed, id)) return
+      var isOnline = Object.prototype.hasOwnProperty.call(byId, id)
+      if (!isOnline) {
+        if (offlineBudget <= 0) return
+        offlineBudget--
+      }
       placed[id] = true
-      group.allItems.push(id)
-      if (byId[id]) group.items.push(id)
-    })
+      var r = _clampInt(rawRow, 0, maxRows - 1)
+      var c = _clampInt(rawCol, 0, maxCols - 1)
+      var pos
+      if (_spanFree(occ, r, c, 1, maxCols, maxRows)) {
+        pos = { row: r, col: c }
+      } else {
+        pos = nearestFreeCell(occ, r, c, 1, maxCols, maxRows)
+      }
+      if (!pos) {
+        var overflow = group.allCells.length
+        pos = { row: Math.floor(overflow / maxCols), col: overflow % maxCols }
+      } else {
+        _occSet(occ, pos.row, pos.col, 1, id)
+      }
+      group.allCells.push({ id: id, row: pos.row, col: pos.col })
+    }
+
+    var rawCells = entry.cells
+    if (rawCells && typeof rawCells === "object" && typeof rawCells.length === "number") {
+      for (var i = 0; i < rawCells.length; i++) {
+        var cell = rawCells[i]
+        if (!cell || typeof cell !== "object" || Array.isArray(cell)) continue
+        placeStored(cell.id, cell.row, cell.col)
+      }
+    } else {
+      var rawItems = entry.items
+      if (rawItems && typeof rawItems === "object" && typeof rawItems.length === "number") {
+        var migRow = 0
+        var migCol = 0
+        for (var j = 0; j < rawItems.length; j++) {
+          var rawMigId = rawItems[j]
+          if (typeof rawMigId !== "string") continue
+          var migId = rawMigId.trim()
+          if (!migId) continue
+          if (migId.length > MAX_ID_CHARS) migId = migId.slice(0, MAX_ID_CHARS)
+          if (Object.prototype.hasOwnProperty.call(placed, migId)) continue
+          var migOnline = Object.prototype.hasOwnProperty.call(byId, migId)
+          if (!migOnline) {
+            if (offlineBudget <= 0) continue
+            offlineBudget--
+          }
+          placed[migId] = true
+          var sp = _spanOf(migId, spans, maxCols)
+          var wrapCols = Math.min(maxCols, Math.max(legacyCols, sp))
+          if (migCol > 0 && migCol + sp > wrapCols) {
+            migRow++
+            migCol = 0
+          }
+          var mRow = _clampInt(migRow, 0, maxRows - 1)
+          var mCol = _clampInt(migCol, 0, Math.max(0, maxCols - sp))
+          var mPos = _spanFree(occ, mRow, mCol, sp, maxCols, maxRows)
+            ? { row: mRow, col: mCol }
+            : nearestFreeCell(occ, mRow, mCol, sp, maxCols, maxRows)
+          if (!mPos) {
+            var mOverflow = group.allCells.length
+            mPos = { row: Math.floor(mOverflow / maxCols), col: mOverflow % maxCols }
+          } else {
+            _occSet(occ, mPos.row, mPos.col, sp, migId)
+          }
+          group.allCells.push({ id: migId, row: mPos.row, col: mPos.col })
+          migRow = mPos.row
+          migCol = mPos.col + sp
+        }
+      }
+    }
     groups.push(group)
   })
 
   if (!groups.length) {
     order.forEach(function(cat) {
-      groups.push({ cat: cat, name: undefined, allItems: [], items: [] })
+      groups.push({ cat: cat, name: undefined, allCells: [], cells: [], allItems: [], items: [] })
     })
   }
 
@@ -341,15 +880,26 @@ function effective(apps, stored, defaultNames, defaultOrder) {
         // new apps into the last existing group instead.
         group = groups[groups.length - 1]
       } else {
-        group = { cat: cat, name: undefined, allItems: [], items: [] }
+        group = { cat: cat, name: undefined, allCells: [], cells: [], allItems: [], items: [] }
         groups.push(group)
       }
     }
-    group.allItems.push(app.id)
-    group.items.push(app.id)
+    var sp = _spanOf(app.id, spans, maxCols)
+    var pos = firstFreeCell(group.allCells, sp, { legacyCols: legacyCols, maxCols: maxCols, maxRows: maxRows, spans: spans })
+    if (!pos) {
+      var overflow = group.allCells.length
+      pos = { row: Math.floor(overflow / maxCols), col: overflow % maxCols }
+    }
+    group.allCells.push({ id: app.id, row: pos.row, col: pos.col })
   })
 
   groups.forEach(function(group) {
+    group.allCells.sort(_cmpCell)
+    group.cells = group.allCells.filter(function(c) {
+      return Object.prototype.hasOwnProperty.call(byId, c.id)
+    })
+    group.allItems = group.allCells.map(function(c) { return c.id })
+    group.items = group.cells.map(function(c) { return c.id })
     group.label = group.name !== undefined ? group.name : String((defaultNames || {})[group.cat] || "")
     group.shown = group.items.length > 0 || group.cat === -1 || group.name !== undefined
   })
@@ -357,8 +907,18 @@ function effective(apps, stored, defaultNames, defaultOrder) {
 }
 
 function serialize(groups) {
-  return asList(groups).map(function(group) {
-    var out = { cat: group.cat, items: asList(group.allItems || group.items) }
+  var remaining = MAX_LAYOUT_ITEMS
+  return asList(groups, MAX_LAYOUT_GROUPS).map(function(group) {
+    var allCells = _groupAllCells(group, 4)
+    allCells.sort(_cmpCell)
+    var cells = remaining > 0 ? allCells.slice(0, remaining) : []
+    remaining -= cells.length
+    var items = cells.map(function(c) { return c.id })
+    var out = {
+      cat: group.cat,
+      items: items,
+      cells: cells.map(function(c) { return { id: c.id, row: c.row, col: c.col } })
+    }
     if (group.name !== undefined) out.name = group.name
     return out
   })
@@ -366,11 +926,27 @@ function serialize(groups) {
 
 function copy(groups) {
   return asList(groups).map(function(group) {
+    var allItems = asList(group.allItems || group.items)
+    var items = asList(group.items)
+    var allCells = _groupAllCells(group, 4)
+    var onlineSet = {}
+    for (var i = 0; i < items.length; i++) onlineSet[items[i]] = true
+    var cells = (group.cells && typeof group.cells === "object" && typeof group.cells.length === "number")
+      ? asList(group.cells).map(function(c) {
+        return {
+          id: String(c.id),
+          row: Math.max(0, Math.floor(Number(c.row) || 0)),
+          col: Math.max(0, Math.floor(Number(c.col) || 0))
+        }
+      })
+      : allCells.filter(function(c) { return !!onlineSet[c.id] })
     return {
       cat: group.cat,
       name: group.name,
-      allItems: asList(group.allItems || group.items),
-      items: asList(group.items),
+      allItems: allItems,
+      items: items,
+      allCells: allCells,
+      cells: cells,
       shown: group.shown
     }
   })
@@ -405,11 +981,140 @@ function moveItem(groups, id, toGroup, toIndex) {
   var anchorId = insertVis < targetVisible.length ? targetVisible[insertVis] : null
 
   next[fromGroup].allItems.splice(fromAll, 1)
+  if (fromGroup !== toGroup) {
+    next[fromGroup].allCells = next[fromGroup].allCells.filter(function(c) { return c.id !== id })
+  }
 
   var targetAll = next[toGroup].allItems
   var insertAll = anchorId !== null ? targetAll.indexOf(anchorId) : targetAll.length
   if (insertAll < 0) insertAll = targetAll.length
   targetAll.splice(insertAll, 0, id)
+  next[toGroup].allCells = _denseCells(targetAll, 4)
+  return serialize(next)
+}
+
+function moveItemToCell(groups, id, toGroup, toRow, toCol, opts) {
+  var o = asObject(opts)
+  var maxCols = o.maxCols > 0 ? Math.floor(o.maxCols) : MAX_GRID_COLS
+  var maxRows = o.maxRows > 0 ? Math.floor(o.maxRows) : MAX_GRID_ROWS
+  var spans = o.spans && typeof o.spans === "object" ? o.spans : null
+
+  var next = copy(groups)
+  if (toGroup < 0 || toGroup >= next.length) return serialize(next)
+
+  var fromGroup = -1
+  var fromCellIdx = -1
+  for (var i = 0; i < next.length && fromGroup < 0; i++) {
+    var cells = next[i].allCells
+    for (var j = 0; j < cells.length; j++) {
+      if (cells[j].id === id) {
+        fromGroup = i
+        fromCellIdx = j
+        break
+      }
+    }
+  }
+  if (fromGroup < 0) return serialize(next)
+
+  var fromCell = next[fromGroup].allCells[fromCellIdx]
+  var dragSpan = _spanOf(id, spans, maxCols)
+  var tRow = _clampInt(toRow, 0, maxRows - 1)
+  var tCol = _clampInt(toCol, 0, Math.max(0, maxCols - dragSpan))
+
+  // Self-vacate dragged item first.
+  next[fromGroup].allCells.splice(fromCellIdx, 1)
+
+  var toGroupObj = next[toGroup]
+  var hasItemsList = toGroupObj.items && typeof toGroupObj.items === "object" && typeof toGroupObj.items.length === "number"
+  var toOnlineSet = {}
+  if (hasItemsList) {
+    var ti = asList(toGroupObj.items)
+    for (var oi = 0; oi < ti.length; oi++) toOnlineSet[ti[oi]] = true
+  }
+
+  var onlineHits = []
+  var offlineHits = []
+  var keptToCells = []
+  for (var k = 0; k < toGroupObj.allCells.length; k++) {
+    var c = toGroupObj.allCells[k]
+    var cSpan = _spanOf(c.id, spans, maxCols)
+    if (c.row === tRow && c.col < tCol + dragSpan && tCol < c.col + cSpan) {
+      var isOnline = hasItemsList ? !!toOnlineSet[c.id] : true
+      if (isOnline) onlineHits.push(c)
+      else offlineHits.push(c)
+    } else {
+      keptToCells.push(c)
+    }
+  }
+
+  var byCol = function(a, b) {
+    if (a.col !== b.col) return a.col - b.col
+    return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0)
+  }
+  onlineHits.sort(byCol)
+  offlineHits.sort(byCol)
+
+  var toOcc = _buildOcc(keptToCells, spans, undefined, maxCols)
+  var placeHits = function(list, occMap, outArr) {
+    for (var h = 0; h < list.length; h++) {
+      var hit = list[h]
+      var sp = _spanOf(hit.id, spans, maxCols)
+      var pos = nearestFreeCell(occMap, hit.row, hit.col, sp, maxCols, maxRows)
+      if (!pos) return false
+      _occSet(occMap, pos.row, pos.col, sp, hit.id)
+      outArr.push({ id: hit.id, row: pos.row, col: pos.col })
+    }
+    return true
+  }
+
+  var swapped = false
+  if (onlineHits.length === 1) {
+    var other = onlineHits[0]
+    var otherSpan = _spanOf(other.id, spans, maxCols)
+    if (otherSpan <= dragSpan) {
+      if (fromGroup === toGroup) {
+        var trialOcc = _buildOcc(keptToCells, spans, undefined, maxCols)
+        _occSet(trialOcc, tRow, tCol, dragSpan, id)
+        if (_spanFree(trialOcc, fromCell.row, fromCell.col, otherSpan, maxCols, maxRows)) {
+          _occSet(trialOcc, fromCell.row, fromCell.col, otherSpan, other.id)
+          var outSame = keptToCells.slice()
+          outSame.push({ id: id, row: tRow, col: tCol })
+          outSame.push({ id: other.id, row: fromCell.row, col: fromCell.col })
+          if (!placeHits(offlineHits, trialOcc, outSame)) return serialize(groups)
+          toGroupObj.allCells = outSame
+          swapped = true
+        }
+      } else {
+        var fromOcc = _buildOcc(next[fromGroup].allCells, spans, undefined, maxCols)
+        if (_spanFree(fromOcc, fromCell.row, fromCell.col, otherSpan, maxCols, maxRows)) {
+          _occSet(toOcc, tRow, tCol, dragSpan, id)
+          var outTo = keptToCells.slice()
+          outTo.push({ id: id, row: tRow, col: tCol })
+          if (!placeHits(offlineHits, toOcc, outTo)) return serialize(groups)
+          toGroupObj.allCells = outTo
+          next[fromGroup].allCells.push({ id: other.id, row: fromCell.row, col: fromCell.col })
+          swapped = true
+        }
+      }
+    }
+  }
+
+  if (!swapped) {
+    _occSet(toOcc, tRow, tCol, dragSpan, id)
+    var outFallback = keptToCells.slice()
+    outFallback.push({ id: id, row: tRow, col: tCol })
+    if (onlineHits.length > 0 && !placeHits(onlineHits, toOcc, outFallback)) return serialize(groups)
+    if (offlineHits.length > 0 && !placeHits(offlineHits, toOcc, outFallback)) return serialize(groups)
+    toGroupObj.allCells = outFallback
+  }
+
+  // Sync allItems from sorted allCells on affected groups.
+  next[fromGroup].allCells.sort(_cmpCell)
+  next[fromGroup].allItems = next[fromGroup].allCells.map(function(c) { return c.id })
+  if (toGroup !== fromGroup) {
+    toGroupObj.allCells.sort(_cmpCell)
+    toGroupObj.allItems = toGroupObj.allCells.map(function(c) { return c.id })
+  }
   return serialize(next)
 }
 
@@ -422,7 +1127,8 @@ function renameGroup(groups, index, name) {
 
 function addGroup(groups) {
   var next = copy(groups)
-  next.push({ cat: -1, name: "", allItems: [], items: [], shown: true })
+  if (next.length >= MAX_LAYOUT_GROUPS) return serialize(next)
+  next.push({ cat: -1, name: "", allItems: [], items: [], allCells: [], cells: [], shown: true })
   return serialize(next)
 }
 
@@ -451,7 +1157,17 @@ function removeGroup(groups, index) {
   for (var i = index - 1; i >= 0 && target < 0; i--) if (groups[i].shown) target = i
   for (var j = index + 1; j < next.length && target < 0; j++) if (groups[j].shown) target = j
   if (target < 0) return null
-  next[target].allItems = next[target].allItems.concat(next[index].allItems)
+  var targetCells = next[target].allCells.slice()
+  var folded = next[index].allCells.slice()
+  folded.sort(_cmpCell)
+  for (var k = 0; k < folded.length; k++) {
+    var pos = firstFreeCell(targetCells, 1, { legacyCols: 4, maxCols: MAX_GRID_COLS, maxRows: MAX_GRID_ROWS })
+    if (!pos) pos = { row: Math.floor(targetCells.length / MAX_GRID_COLS), col: targetCells.length % MAX_GRID_COLS }
+    targetCells.push({ id: folded[k].id, row: pos.row, col: pos.col })
+  }
+  targetCells.sort(_cmpCell)
+  next[target].allCells = targetCells
+  next[target].allItems = targetCells.map(function(c) { return c.id })
   next.splice(index, 1)
   return serialize(next)
 }
@@ -703,5 +1419,17 @@ function formatTime(seconds) {
 // Artwork addresses come from the player's metadata.
 function safeArtUrl(url) {
   var s = String(url === undefined || url === null ? "" : url)
-  return s.length <= MAX_ART_URL && /^(https:\/\/|file:\/\/\/)/.test(s) ? s : ""
+  if (!s || s.length > MAX_ART_URL) return ""
+  if (/[\x00-\x20\x7f]/.test(s)) return ""
+  if (s.indexOf("https://") === 0) {
+    if (!/^https:\/\/[^/?#]+/.test(s)) return ""
+    if (/^https:\/\/[^/?#]*@/.test(s)) return ""
+    return s
+  }
+  if (s.indexOf("file:///") === 0) {
+    if (/[?#]/.test(s)) return ""
+    if (/(?:^|\/)\.\.(?:\/|$)/.test(s.slice(7))) return ""
+    return s
+  }
+  return ""
 }

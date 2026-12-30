@@ -8,4 +8,4 @@ Start with the [project README](../README.md) for what Pocket Tray does, install
 | [Development](development.md) | You are testing, checking or releasing a change |
 | [Branding](branding/) | You need the name, voice, colors or icon rules |
 
-Suite-wide docs, including the rules other widgets must follow to be hosted here, are in [pocket-suite](../../pocket-suite/README.md).
+Suite-wide docs, including the rules other widgets must follow to be hosted here, are in [pocket-suite](https://github.com/Evol-Luci/pocket-suite).

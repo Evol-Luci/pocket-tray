@@ -67,6 +67,23 @@ PanelWindow {
     interval: 60
     onTriggered: root.heightLive = root.open
   }
+
+  property real drawnWidth: contentWidth
+  property bool widthLive: false
+  Behavior on drawnWidth {
+    enabled: root.widthLive && root.morph >= 1
+    NumberAnimation {
+      duration: Style.duration(200)
+      easing.type: Easing.Bezier
+      easing.bezierCurve: Style.easeOut
+    }
+  }
+
+  Timer {
+    id: widthSettle
+    interval: 60
+    onTriggered: root.widthLive = root.open
+  }
   property var borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
   property bool centerOnBar: false
   property bool open: false
@@ -237,8 +254,9 @@ PanelWindow {
   readonly property real anchorH: anchorItem ? anchorItem.height : 0
   readonly property real screenW: screen ? screen.width : 0
   readonly property real screenH: screen ? screen.height : 0
+  property real sideReserve: 0
   readonly property real availableCardWidth: screenW > 0
-    ? Math.max(120, screenW - ((barPos === "left" || barPos === "right") ? barThickness + gap + margin : margin * 2))
+    ? Math.max(120, screenW - sideReserve - ((barPos === "left" || barPos === "right") ? barThickness + gap + margin : margin * 2))
     : 0
   readonly property real availableCardHeight: screenH > 0
     ? Math.max(120, screenH - ((barPos === "top" || barPos === "bottom") ? barThickness + gap + margin : margin * 2))
@@ -284,41 +302,45 @@ PanelWindow {
   // bar-window content coordinates in barPoint() below.
   readonly property real barW: anchorWindow ? anchorWindow.width : screenW
   readonly property real barH: anchorWindow ? anchorWindow.height : 0
-  readonly property point cardOrigin: {
+  property bool lockOrigin: false
+  property point lockedOrigin: Qt.point(margin, margin)
+  readonly property point computedOrigin: {
     if (!anchorItem || !bar) return Qt.point(margin, margin)
     var x = 0, y = 0
     if (centerOnBar && (barPos === "top" || barPos === "bottom")) {
-      x = screenW / 2 - contentWidth / 2
+      x = screenW / 2 - drawnWidth / 2
       y = barPos === "bottom" ? screenH - barThickness - drawnHeight - gap : barThickness + gap
     } else if (centerOnBar) {
-      x = barPos === "left" ? barThickness + gap : screenW - barThickness - contentWidth - gap
+      x = barPos === "left" ? barThickness + gap : screenW - barThickness - drawnWidth - gap
       y = screenH / 2 - drawnHeight / 2
     } else if (barPos === "bottom") {
-      x = anchorScreenPos.x + anchorW / 2 - contentWidth / 2
+      x = anchorScreenPos.x + anchorW / 2 - drawnWidth / 2
       y = screenH - barThickness - drawnHeight - gap
     } else if (barPos === "left") {
       x = barThickness + gap
       y = anchorScreenPos.y + anchorH / 2 - drawnHeight / 2
     } else if (barPos === "right") {
-      x = screenW - barThickness - contentWidth - gap
+      x = screenW - barThickness - drawnWidth - gap
       y = anchorScreenPos.y + anchorH / 2 - drawnHeight / 2
     } else { // "top" (default)
-      x = anchorScreenPos.x + anchorW / 2 - contentWidth / 2
+      x = anchorScreenPos.x + anchorW / 2 - drawnWidth / 2
       y = barThickness + gap
     }
-    x = Math.max(margin, Math.min(x, screenW - contentWidth - margin))
+    x = Math.max(margin, Math.min(x, screenW - drawnWidth - margin))
     y = Math.max(margin, Math.min(y, screenH - drawnHeight - margin))
     return Qt.point(Math.round(x), Math.round(y))
   }
+  onLockOriginChanged: if (lockOrigin) lockedOrigin = computedOrigin
+  readonly property point cardOrigin: lockOrigin ? lockedOrigin : computedOrigin
 
   // Where the card grows from, in its own coordinates: the point on its
   // bar-facing edge nearest the icon it hangs from.
   readonly property point growOrigin: {
-    var x = Math.max(0, Math.min(anchorScreenPos.x + anchorW / 2 - cardOrigin.x, contentWidth))
+    var x = Math.max(0, Math.min(anchorScreenPos.x + anchorW / 2 - cardOrigin.x, drawnWidth))
     var y = Math.max(0, Math.min(anchorScreenPos.y + anchorH / 2 - cardOrigin.y, drawnHeight))
     if (barPos === "bottom") return Qt.point(x, drawnHeight)
     if (barPos === "left") return Qt.point(0, y)
-    if (barPos === "right") return Qt.point(contentWidth, y)
+    if (barPos === "right") return Qt.point(drawnWidth, y)
     return Qt.point(x, 0)
   }
 
@@ -329,8 +351,10 @@ PanelWindow {
   // animation, which made ownership transfer to a sibling popup race.
   onOpenChanged: {
     heightLive = false
+    widthLive = false
     if (open) {
       heightSettle.restart()
+      widthSettle.restart()
       if (content) contentRequested = true
       if (!passive) {
         focusPrimed = false
@@ -384,7 +408,7 @@ PanelWindow {
   // bar where its card is, at the height it's drawn, so a switch while it's
   // still growing starts from what's on screen. Across sections the new panel
   // opens fresh.
-  readonly property rect cardTarget: Qt.rect(cardOrigin.x, cardOrigin.y, contentWidth, drawnHeight)
+  readonly property rect cardTarget: Qt.rect(cardOrigin.x, cardOrigin.y, drawnWidth, drawnHeight)
   onCardTargetChanged: publishCard()
 
   function publishCard() {
@@ -570,11 +594,11 @@ PanelWindow {
     id: card
     x: root.morphed(root.morphFrom.x, root.cardOrigin.x)
     y: root.morphed(root.morphFrom.y, root.cardOrigin.y)
-    width: root.morphed(root.morphFrom.width, root.contentWidth)
+    width: root.morphed(root.morphFrom.width, root.drawnWidth)
     height: root.morphed(root.morphFrom.height, root.drawnHeight)
     // While it morphs or grows, the content keeps its own size and the card
     // crops it.
-    clip: root.morph < 1 || root.drawnHeight < root.contentHeight - 0.5
+    clip: root.morph < 1 || root.drawnHeight < root.contentHeight - 0.5 || root.drawnWidth < root.contentWidth - 0.5
     color: Commons.Color.popups.background
     borderSpec: root.borderSpec
     padding: root.padding

@@ -1,20 +1,15 @@
 # Pocket Tray branding
 
-Pocket Tray follows the suite brand in [pocket-suite/docs/branding](https://github.com/Evol-Luci/pocket-suite/blob/main/docs/branding/README.md). This folder holds anything specific to Pocket Tray.
+Pocket Tray uses a compact pocket mark with theme-first colors so it blends cleanly into any Omarchy theme.
 
-## So far
+## Conventions
 
-- **Mark:** the Pocket flap pocket with a dot grid inside it.
-- **Accent:** light blue `#5AC8FA`, used on the pocket's button and sparingly in the UI.
-- **Everything else** follows the user's Omarchy theme.
-- **Bar icon:** the outline pocket glyph, `pocket-glyph-symbolic.svg`, in the bar's color. The attention dot uses the accent.
-
-## Panels
-
-Added 2026-12-07. `PocketGlyph.qml` draws the pocket in one color; the bar button and the panel header both use it.
-
-- **Header:** a compact row at the top of the favorites card and the full tray with the pocket glyph and "Pocket Tray" in the popup text color. The full-tray button in Favorites stays at the top right.
-- **App rail:** a flush `48px` recessed vertical column (`AppRail.qml`) nested beside the Pocket app edge tabs, icon-only with hairline group dividers and outset corner badges.
-- **Accent:** the attention dot on the bar button, and the filled star on pinned apps and widgets. On a dark popup the star is light blue. On a light popup light blue is too faint as a glyph, so the star pill is filled light blue and the star is dark (`#0B2533`).
-- **Theme:** unpinned stars, hover states and everything else.
+- **Mark:** the Pocket flap pocket with a 2×2 grid inside it (`pocket-glyph-symbolic.svg`), drawn in one color via `PocketGlyph.qml` for both the bar button and the panel header.
+- **Accents:**
+  - Light blue `#5AC8FA` for favorite stars (`in-tray-favorite`) and the bar attention dot.
+  - Green `#30D158` for on-bar stars (`on-tray`).
+  - `AccentInk.js` steps accent lightness so thin marks (like the bar attention dot and menu stars) keep at least 3.5:1 contrast against their surface.
+- **Light popups:** light blue and green can be faint as bare glyphs on bright backgrounds, so pinned star pills fill with the accent color and draw a dark star inside (`#0B2533`).
+- **Layout:** a flush `48px` recessed vertical app rail (`AppRail.qml`) sits alongside the main widget pane, icon-only with subtle hairline group dividers and outset corner badges.
+- **Theme:** unpinned stars, hover states, text, surfaces, and borders follow the active Omarchy theme live.
 - **Empty states:** short and lightly nostalgic, for example "Nothing in your pocket yet."

@@ -1,6 +1,6 @@
 .pragma library
 
-// Accent ink (Pocket TV docs/DESIGN.md, shared vectors in test/accent-ink.json): a brand accent
+// Accent ink (shared vectors in test/accent-ink.json): a brand accent
 // used as a thin mark keeps at least 3.5:1 against the surface it is drawn on. Below that, HSL
 // lightness steps by 1% (darker on light surfaces, lighter on dark ones), each step rounded to
 // 8-bit, and the first step that reaches 3.5:1 wins. Same rule as Theme::accentInk and AccentInk.kt.

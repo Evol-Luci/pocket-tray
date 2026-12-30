@@ -433,7 +433,7 @@ Item {
       }
       PanelToolTip {
         visible: standInHover.hovered && !shelf.dragging
-        text: standIn.displayName + "\n" + shelf.strings.t("onTheBarTip")
+        text: TrayLayout.safeTooltip(standIn.displayName + "\n" + shelf.strings.t("onTheBarTip"))
       }
     }
   }
@@ -751,7 +751,7 @@ Item {
       var gridTopY = groupTopY + entry.headerH
       var firstRowTop = extraAbove + emptyTotal + entry.headerH + padTop
       var groupDisplayRows = dragging
-        ? Math.min(TrayLayout.MAX_WIDGET_ROWS, entry.bounds.rows + 1)
+        ? Math.max(entry.bounds.rows, Math.min(TrayLayout.MAX_WIDGET_ROWS, entry.bounds.rows + 1))
         : Math.max(1, entry.bounds.rows)
       var startRow = gridRow
 
@@ -939,7 +939,7 @@ Item {
     dragSpan = 1
   }
 
-  // Small glyph button used in section headings (matches AppGrid.qml).
+  // Small glyph button used in section headings (matches AppRail.qml).
   component GlyphButton: MouseArea {
     id: glyph
     property string glyphText: ""
@@ -1428,7 +1428,7 @@ Item {
         maskSpreadAtMin: 0.5
       }
 
-      // Same corner star pill used on tray app icons in AppGrid.qml. Keep it
+      // Same corner star pill used on tray app icons in AppRail.qml. Keep it
       // always mounted (opacity-driven) so hovering never toggles a child
       // MouseArea's visibility mid-delivery and triggers a hovered binding loop.
       Rectangle {
@@ -1472,7 +1472,7 @@ Item {
         }
         PanelToolTip {
           visible: starArea.containsMouse && starSlot.visible && cell.showStar
-          text: cell.displayName + "\n" + cell.starTip
+          text: TrayLayout.safeTooltip(cell.displayName + "\n" + cell.starTip)
         }
       }
     }

@@ -24,14 +24,14 @@ BarWidget {
 
   // Inline settings (normalized through Layout.asList/asObject so QML
   // variant-list proxies never fail Array.isArray checks).
-  readonly property var pinnedIds: Layout.asList(settings.pinned).map(String)
+  readonly property var pinnedIds: Layout.asList(settings.pinned, Layout.MAX_LAYOUT_ITEMS).map(String)
   // Apps placed on the bar itself (the "on-tray" placement). Missing in configs
   // from before it existed, which leaves every app where it was.
-  readonly property var onTrayIds: Layout.asList(settings.onTray).map(String)
-  readonly property var hiddenIds: Layout.asList(settings.hidden).map(String)
-  readonly property var widgetPins: Layout.asList(settings.widgetPins).map(String)
-  readonly property var widgetOnTrayIds: Layout.asList(settings.widgetOnTray).map(String)
-  readonly property var menuOnClickIds: Layout.asList(settings.menuOnClick).map(String)
+  readonly property var onTrayIds: Layout.asList(settings.onTray, Layout.MAX_LAYOUT_ITEMS).map(String)
+  readonly property var hiddenIds: Layout.asList(settings.hidden, Layout.MAX_LAYOUT_ITEMS).map(String)
+  readonly property var widgetPins: Layout.asList(settings.widgetPins, Layout.MAX_LAYOUT_ITEMS).map(String)
+  readonly property var widgetOnTrayIds: Layout.asList(settings.widgetOnTray, Layout.MAX_LAYOUT_ITEMS).map(String)
+  readonly property var menuOnClickIds: Layout.asList(settings.menuOnClick, Layout.MAX_LAYOUT_ITEMS).map(String)
   readonly property var itemOverrides: Layout.asObject(settings.itemOverrides)
   readonly property bool showTrayApps: settings.showTrayApps !== false
   readonly property bool monochromeIcons: settings.monochromeIcons === true
@@ -290,23 +290,6 @@ BarWidget {
 
   readonly property bool hasFavorites: favoriteEntries.length > 0 || shelf.hasFavorites
 
-  function toggleFavorite(id, widgets) {
-    if (!id) return
-    var entry = !widgets ? entryByKey[id] : null
-    var rawId = entry ? entry.rawId : ""
-    var current = widgets ? widgetPins : pinnedIds
-    var wasPinned = widgets ? current.includes(id) : Layout.listHasKey(current, id, rawId)
-    var nextList = wasPinned
-      ? current.filter(v => v !== id && (!rawId || v !== rawId))
-      : current.concat([id])
-    var patch = {}
-    patch[widgets ? "widgetPins" : "pinned"] = nextList
-    if (!widgets && !wasPinned && Layout.listHasKey(hiddenIds, id, rawId)) {
-      patch.hidden = hiddenIds.filter(v => v !== id && (!rawId || v !== rawId))
-    }
-    persistSettings(patch)
-  }
-
   // The star on a tray app cycles in-tray -> in-tray-favorite -> on-tray.
   function cycleAppPlacement(id) {
     if (!id) return
@@ -520,9 +503,6 @@ BarWidget {
 
   function saveLayout(layout) {
     persistSettings({ layout: layout })
-  }
-  function addGroup() {
-    saveLayout(Layout.addGroup(layoutGroups))
   }
   readonly property var widgetLayoutGroups: Layout.effective(
     shelf.widgetInfos, settings.widgetLayout, { 0: "" }, [0],
@@ -921,7 +901,7 @@ BarWidget {
       color: action.containsMouse && action.enabled
         ? Style.hoverFillFor(root.foreground, action.active ? action.activeColor : root.foreground)
         : "transparent"
-      Behavior on color { ColorAnimation { duration: Style.duration(110) } }
+      Behavior on color { ColorAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
     }
     Text {
       anchors.centerIn: parent
@@ -931,7 +911,7 @@ BarWidget {
       font.pixelSize: action.glyphSize
       color: action.active ? action.activeColor : root.foreground
       opacity: !action.enabled ? 0.35 : (action.containsMouse || action.active ? 1 : 0.62)
-      Behavior on opacity { NumberAnimation { duration: Style.duration(110) } }
+      Behavior on opacity { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
     }
     PanelToolTip { visible: action.containsMouse && action.tip !== ""; text: action.tip }
   }
@@ -946,7 +926,7 @@ BarWidget {
     keepMapped: root.holdingChildPopout || root.closingHold || root.shelfInDrawer
     focusTarget: root.trayMenuOpen ? menuKeyCatcher : (root.contextMenuOpen ? contextKeyCatcher : bodyKeyCatcher)
     onCardOpacityChanged: if (cardOpacity <= 0) root.maybeParkShelf()
-    onVisibleChanged: if (!visible) root.resetTrayMenu()
+    onVisibleChanged: if (!visible) root.resetTrayMenu(true)
     padding: (root.trayMenuOpen || root.contextMenuOpen) ? Style.space(8) : 0
     sideReserve: (root.drawer || root.favoritesOpen) ? edgeTabs.reservedSideWidth : 0
     lockOrigin: shelf.dragging || appRail.dragging
@@ -1349,14 +1329,6 @@ BarWidget {
             glyphText: "\u{F003B}"
             labelText: catalog.t("openFullTray")
             onTriggered: root.showPage("full")
-          }
-          ContextMenuRow {
-            glyphText: "\u{F0415}"
-            labelText: catalog.t("newGroup")
-            onTriggered: {
-              root.showPage("full")
-              root.addGroup()
-            }
           }
           ContextMenuRow {
             glyphText: "\u{F0415}"
@@ -1915,7 +1887,7 @@ BarWidget {
     menuLevelSettleTimer.restart()
   }
 
-  function resetTrayMenu() {
+  function resetTrayMenu(clearActive) {
     menuLevelSettling = false
     menuLevelSettleTimer.stop()
     menuCursorIndex = -1
@@ -1923,6 +1895,10 @@ BarWidget {
     var openers = submenuStack
     submenuStack = []
     for (var i = openers.length - 1; i >= 0; i--) openers[i].opener.destroy()
+    if (clearActive) {
+      activeTrayItem = null
+      activeTrayKey = ""
+    }
   }
 
   function enterSubmenu(entry, title) {

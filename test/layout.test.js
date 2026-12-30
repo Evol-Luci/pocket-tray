@@ -8,7 +8,7 @@ const L = new Function(source + `; return {
   CAT_HARDWARE, CAT_SYSTEM, CAT_APPS, CAT_COMMS,
   MAX_TRAY_ITEMS, MAX_RAW_SCAN, MAX_LAYOUT_GROUPS, MAX_LAYOUT_ITEMS,
   MAX_WIDGET_COLS, MAX_WIDGET_ROWS, MAX_GRID_COLS, MAX_GRID_ROWS,
-  MAX_MENU_ITEMS, MAX_MENU_DEPTH, MAX_LABEL_CHARS, MAX_TOOLTIP_CHARS,
+  MAX_MENU_ITEMS, MAX_MENU_DEPTH, MAX_LABEL_CHARS, MAX_TOOLTIP_CHARS, MAX_ID_CHARS,
   asList, asObject, clampText, safeTooltip, safeAppIconSource,
   layoutHasWidget, ownedByOmarchy, normalizeRawId, trayKeyFor, buildTrayEntries,
   listHasKey, isAyatanaIndicator, opensMenuOnClick, filterScore, moveGridCursor,
@@ -802,6 +802,72 @@ assert.deepStrictEqual(L.stackOffsets([]), { offsets: [], total: 0 })
     L.serialize(favAppsOffline), { 0: "" }, [0]
   )
   assert.deepStrictEqual(favAppsRestored[0].items, ["app3", "app2", "app1"])
+}
+
+// Regression: bounded malformed array-like inputs, sparse overflow, long duplicate IDs, bidi stripping
+{
+  assert.strictEqual(L.asList({ length: 1e9 }).length, 1024, "huge finite length is capped at MAX_LIST_SCAN")
+  assert.strictEqual(L.asList({ length: 1e9 }, 16).length, 16, "explicit limit caps array-like length")
+  assert.deepStrictEqual(L.asList({ length: Infinity }), [])
+  assert.deepStrictEqual(L.asList({ length: -5 }), [])
+  assert.deepStrictEqual(L.asList({ length: NaN }), [])
+
+  const hugeObj = { length: 1e9, 0: { id: "stored", row: 0, col: 0 } }
+  const boundedEff = L.effective([{ id: "live", name: "Live", cat: 0 }], [{ cat: 0, cells: hugeObj }], { 0: "" }, [0])
+  assert.ok(boundedEff[0].items.includes("live"), "online entry preserved with huge malformed cells")
+  assert.ok(boundedEff[0].allCells.some(c => c.id === "stored"), "valid leading stored cell kept")
+
+  const hugeItemsObj = { length: 1e9, 0: "stored-item" }
+  const boundedItemsEff = L.effective([{ id: "live", name: "Live", cat: 0 }], [{ cat: 0, items: hugeItemsObj }], { 0: "" }, [0])
+  assert.ok(boundedItemsEff[0].items.includes("live"), "online entry preserved with huge malformed items")
+
+  const manyCells = []
+  const fullSpans = {}
+  for (let i = 0; i < 13; i++) {
+    const id = "w" + i
+    manyCells.push({ id, row: i % 12, col: 0 })
+    fullSpans[id] = 12
+  }
+  const resolvedOverflow = L.resolveSpans(manyCells, fullSpans, 12, 12)
+  assert.strictEqual(resolvedOverflow.length, 13, "all 13 full-width widgets remain placed")
+  assert.strictEqual(resolvedOverflow[12].row, 12, "13th full-width widget overflows to row 12")
+  assert.strictEqual(resolvedOverflow[12].col, 0)
+
+  const longId = "a".repeat(128)
+  const dupEntries = L.buildTrayEntries([{ id: longId, status: 1 }, { id: longId, status: 1 }], [], 0)
+  assert.strictEqual(dupEntries.length, 2)
+  assert.ok(dupEntries[1].key.length <= L.MAX_ID_CHARS, "duplicate tray key stays within MAX_ID_CHARS")
+  assert.ok(dupEntries[1].key.endsWith("#2"), "duplicate tray key preserves #2 suffix")
+  assert.notStrictEqual(dupEntries[0].key, dupEntries[1].key)
+
+  const dupRoundTrip = L.effective(
+    dupEntries.map(e => ({ id: e.key, name: e.key, cat: 2 })),
+    [{ cat: 2, cells: [{ id: dupEntries[0].key, row: 0, col: 0 }, { id: dupEntries[1].key, row: 0, col: 1 }] }],
+    { 2: "" }, [2]
+  )
+  assert.strictEqual(dupRoundTrip[0].items.length, 2, "long duplicate IDs survive effective() round-trip")
+
+  const longMod = "w".repeat(128)
+  const widgetIds = L.assignWidgetIds([
+    { widgetKey: "k#1", moduleName: longMod },
+    { widgetKey: "k#2", moduleName: longMod }
+  ])
+  assert.ok(widgetIds["k#2"].id.length <= L.MAX_ID_CHARS, "duplicate widget ID stays within MAX_ID_CHARS")
+  assert.ok(widgetIds["k#2"].id.endsWith("#2"), "duplicate widget ID preserves #2 suffix")
+
+  assert.strictEqual(L.clampText("Safe\u061c\u202eEvil\u2066Name\u200f", 64, false), "SafeEvilName")
+
+  const prefixModA = "p".repeat(126) + "AA"
+  const prefixModB = "p".repeat(126) + "BB"
+  const crossDup = L.assignWidgetIds([
+    { widgetKey: "a#1", moduleName: prefixModA },
+    { widgetKey: "a#2", moduleName: prefixModA },
+    { widgetKey: "b#1", moduleName: prefixModB },
+    { widgetKey: "b#2", moduleName: prefixModB }
+  ])
+  const crossIds = Object.values(crossDup).map(v => v.id)
+  assert.strictEqual(new Set(crossIds).size, 4, "distinct long module names produce unique widget IDs")
+  assert.ok(crossIds.every(id => id.length <= L.MAX_ID_CHARS), "all assigned widget IDs stay within MAX_ID_CHARS")
 }
 
 console.log("ok")

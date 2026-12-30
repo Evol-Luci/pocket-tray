@@ -4,12 +4,13 @@ import Quickshell.Services.SystemTray
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "TrayLayout.js" as TrayLayout
 
-// Concept 1B recessed vertical app rail nested beside EdgeTabs.
+// Recessed vertical app rail nested beside optional edge tabs.
 //
 // Displays tray app icons in a single 48px vertical column with outset corner
 // badges (urgent dot, neutral muted running pip, opacity-driven star badge)
-// and vertical drag-to-reorder across groups when `editable`.
+// and vertical drag-to-reorder across populated groups when `editable`.
 Item {
   id: root
 
@@ -288,6 +289,7 @@ Item {
     readonly property bool needsAttention: !!app && app.status === Status.NeedsAttention
     readonly property bool showStar: root.editable && root.showStars && !root.dragging && (tile.pinned || tile.hovered)
     property bool dragged: false
+    property bool suppressClick: false
     property point pressAt: Qt.point(0, 0)
 
     HoverHandler { id: tileHover }
@@ -305,6 +307,7 @@ Item {
 
     onPressed: function(mouse) {
       dragged = false
+      suppressClick = false
       pressAt = Qt.point(mouse.x, mouse.y)
     }
     onPositionChanged: function(mouse) {
@@ -315,10 +318,10 @@ Item {
       }
       if (dragged) root.updateDrag(tile.mapToItem(root.dragSpace, mouse.x, mouse.y))
     }
-    onReleased: if (dragged) { root.endDrag(); dragged = false }
-    onCanceled: if (dragged) { root.cancelDrag(); dragged = false }
+    onReleased: if (dragged) { suppressClick = true; root.endDrag(); dragged = false }
+    onCanceled: { if (dragged) { root.cancelDrag(); dragged = false }; suppressClick = false }
     onClicked: function(mouse) {
-      if (dragged) { dragged = false; return }
+      if (suppressClick || dragged) { suppressClick = false; dragged = false; return }
       if (!app) return
       if (mouse.button === Qt.RightButton || (mouse.button === Qt.LeftButton && root.opensMenuFor(app, modelData)))
         root.menuRequested(app, tile, mouse)
@@ -344,7 +347,7 @@ Item {
         : (tile.hovered && !root.dragging ? Style.hoverFillFor(root.foreground, root.foreground) : "transparent")
       border.width: tile.focused && !root.dragging ? 1 : 0
       border.color: Commons.Color.accent
-      Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+      Behavior on color { ColorAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
     }
 
     TrayIcon {
@@ -420,7 +423,7 @@ Item {
         ? Qt.rgba(tile.starAccent.r, tile.starAccent.g, tile.starAccent.b, 0.5)
         : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.25)
 
-      Behavior on opacity { NumberAnimation { duration: Style.duration(110) } }
+      Behavior on opacity { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
       Behavior on width { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
 
       Text {
@@ -451,7 +454,7 @@ Item {
 
     PanelToolTip {
       visible: tile.containsMouse && !root.dragging && !starArea.containsMouse && !!tile.app
-      text: tile.app ? root.nameFor(tile.app, tile.modelData) : ""
+      text: tile.app ? TrayLayout.safeTooltip(root.nameFor(tile.app, tile.modelData)) : ""
     }
     PanelToolTip {
       visible: starArea.containsMouse && tile.showStar

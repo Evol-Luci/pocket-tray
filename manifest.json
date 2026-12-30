@@ -5,16 +5,16 @@
   "version": "1.2.0",
   "author": "lucievol",
   "license": "MIT",
-  "description": "A tidier system tray for Omarchy 4.6+: an icon-only vertical app rail, a sparse freeform widget grid in an auto-sizing drawer, independently arrangeable hover favorites, on-bar pinning with stars, steady widget widths, and side edge tabs for Pocket apps.",
+  "description": "Replaces Omarchy's built-in system tray with one tidy bar icon. Hover for a favorites card, click for the full tray: tray apps in a slim vertical rail and any bar widgets you move into the tray section on a freeform grid. Star apps or widgets to keep them in favorites or pin them right onto the bar, drag to rearrange, hide clutter, and filter with /. Supports horizontal and vertical bars, steady widget widths, and theme-aware icons. Requires Omarchy 4.6+.",
   "aliases": [
     "tray",
     "system-tray",
+    "systray",
     "status-notifier",
+    "appindicator",
     "drawer",
     "favorites",
-    "widgets",
-    "dock",
-    "pocket"
+    "widgets"
   ],
   "kinds": ["bar-widget"],
   "entryPoints": {"barWidget": "TrayButton.qml"},

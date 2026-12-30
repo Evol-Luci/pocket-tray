@@ -29,6 +29,7 @@ var MAX_TRAY_ITEMS = 64
 var MAX_RAW_SCAN = MAX_TRAY_ITEMS * 8
 var MAX_LAYOUT_GROUPS = 32
 var MAX_LAYOUT_ITEMS = 256
+var MAX_LIST_SCAN = MAX_LAYOUT_ITEMS * 4
 var MAX_WIDGET_COLS = 12
 var MAX_WIDGET_ROWS = 12
 var MAX_GRID_COLS = 16
@@ -53,10 +54,12 @@ var HARDWARE_RE = /\b(blueman|bluetooth|battery|power|solaar|piper|openrgb|razer
 // proxy where Array.isArray() is false even though `.length` and indexing work.
 function asList(value, limit) {
   var hasLimit = typeof limit === "number" && isFinite(limit) && limit > 0
-  var cap = hasLimit ? Math.floor(limit) : -1
-  if (Array.isArray(value)) return hasLimit ? value.slice(0, cap) : value.slice()
+  var cap = hasLimit ? Math.floor(limit) : MAX_LIST_SCAN
+  if (Array.isArray(value)) return value.slice(0, cap)
   if (value && typeof value === "object" && typeof value.length === "number") {
-    var end = hasLimit ? Math.min(value.length, cap) : value.length
+    var rawLen = value.length
+    if (!isFinite(rawLen) || rawLen <= 0) return []
+    var end = Math.min(Math.floor(rawLen), cap)
     var out = []
     for (var i = 0; i < end; i++) out.push(value[i])
     return out
@@ -68,10 +71,12 @@ function asObject(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {}
 }
 
-// Strips ASCII control characters (keeping newlines only when requested) and
-// truncates long D-Bus strings cleanly with an ellipsis.
+// Strips ASCII control characters (keeping newlines only when requested),
+// Unicode bidi control characters, and truncates long D-Bus strings cleanly
+// with an ellipsis.
 function clampText(value, maxChars, allowNewlines) {
   var str = String(value === undefined || value === null ? "" : value)
+  str = str.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, "")
   str = allowNewlines
     ? str.replace(/[\x00-\x09\x0b-\x1f\x7f]+/g, "")
     : str.replace(/[\x00-\x1f\x7f]+/g, " ")
@@ -79,8 +84,8 @@ function clampText(value, maxChars, allowNewlines) {
   return str.length > lim ? str.substring(0, lim) + "\u2026" : str
 }
 
-// Neutralizes markup-shaped input for shared Omarchy tooltip sinks whose
-// internal Text uses Text.AutoText.
+// Neutralizes markup-shaped input for shared Omarchy tooltip sinks as
+// defense-in-depth (Omarchy 4.6 tooltips render plain text).
 function safeTooltip(value) {
   return clampText(String(value === undefined || value === null ? "" : value).replace(/[<>]/g, ""), MAX_TOOLTIP_CHARS, true)
 }
@@ -152,7 +157,8 @@ function trayKeyFor(rawId, used) {
   var key = base
   var n = 2
   while (used[key]) {
-    key = base + "#" + n
+    var suffix = "#" + n
+    key = base.slice(0, Math.max(1, MAX_ID_CHARS - suffix.length)) + suffix
     n++
   }
   used[key] = true
@@ -359,6 +365,7 @@ function assignWidgetIds(slots) {
     byMod[mod].push(wk)
   }
   var out = {}
+  var usedIds = {}
   var serialRe = /#(\d+)$/
   for (var m = 0; m < mods.length; m++) {
     var modKey = mods[m]
@@ -373,9 +380,20 @@ function assignWidgetIds(slots) {
       return a < b ? -1 : (a > b ? 1 : 0)
     })
     for (var j = 0; j < keys.length; j++) {
-      out[keys[j]] = j === 0
-        ? { id: modKey, dupIndex: 0 }
-        : { id: modKey + "#" + (j + 1), dupIndex: j + 1 }
+      var candidate = modKey
+      var dupIndex = 0
+      if (j > 0 || Object.prototype.hasOwnProperty.call(usedIds, candidate)) {
+        var n = j > 0 ? j + 1 : 2
+        while (true) {
+          var suffix = "#" + n
+          candidate = modKey.slice(0, Math.max(1, MAX_ID_CHARS - suffix.length)) + suffix
+          if (!Object.prototype.hasOwnProperty.call(usedIds, candidate)) break
+          n++
+        }
+        dupIndex = n
+      }
+      usedIds[candidate] = true
+      out[keys[j]] = { id: candidate, dupIndex: dupIndex }
     }
   }
   return out
@@ -597,6 +615,8 @@ function resolveSpans(cells, spansById, maxCols, maxRows) {
 
   var occ = {}
   var out = []
+  var overflowRow = mr
+  var overflowCol = 0
   for (var i = 0; i < sorted.length; i++) {
     var cell = sorted[i]
     var sp = _spanOf(cell.id, spansById, mc)
@@ -605,7 +625,20 @@ function resolveSpans(cells, spansById, maxCols, maxRows) {
     var placed = _spanFree(occ, targetRow, targetCol, sp, mc, mr)
       ? { row: targetRow, col: targetCol }
       : nearestFreeCell(occ, targetRow, targetCol, sp, mc, mr)
-    if (!placed) continue
+    if (!placed) {
+      if (overflowCol > 0 && overflowCol + sp > mc) {
+        overflowRow++
+        overflowCol = 0
+      }
+      placed = { row: overflowRow, col: overflowCol }
+      overflowCol += sp
+      if (overflowCol >= mc) {
+        overflowRow++
+        overflowCol = 0
+      }
+      out.push({ id: cell.id, row: placed.row, col: placed.col, span: sp })
+      continue
+    }
     _occSet(occ, placed.row, placed.col, sp, cell.id)
     out.push({ id: cell.id, row: placed.row, col: placed.col, span: sp })
   }
@@ -809,7 +842,8 @@ function effective(apps, stored, defaultNames, defaultOrder, opts) {
 
     var rawCells = entry.cells
     if (rawCells && typeof rawCells === "object" && typeof rawCells.length === "number") {
-      for (var i = 0; i < rawCells.length; i++) {
+      var cellLen = isFinite(rawCells.length) && rawCells.length > 0 ? Math.min(Math.floor(rawCells.length), MAX_RAW_SCAN) : 0
+      for (var i = 0; i < cellLen; i++) {
         var cell = rawCells[i]
         if (!cell || typeof cell !== "object" || Array.isArray(cell)) continue
         placeStored(cell.id, cell.row, cell.col)
@@ -817,9 +851,10 @@ function effective(apps, stored, defaultNames, defaultOrder, opts) {
     } else {
       var rawItems = entry.items
       if (rawItems && typeof rawItems === "object" && typeof rawItems.length === "number") {
+        var itemLen = isFinite(rawItems.length) && rawItems.length > 0 ? Math.min(Math.floor(rawItems.length), MAX_RAW_SCAN) : 0
         var migRow = 0
         var migCol = 0
-        for (var j = 0; j < rawItems.length; j++) {
+        for (var j = 0; j < itemLen; j++) {
           var rawMigId = rawItems[j]
           if (typeof rawMigId !== "string") continue
           var migId = rawMigId.trim()
